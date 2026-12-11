@@ -1,0 +1,7 @@
+name = "@snipelint/rules-tailwind"
+version = "0.6.3"
+min_snipe = "0.4.3"
+languages = ["javascript", "jsx", "typescript", "tsx", "html"]
+presets = ["tailwind/recommended"]
+providers = ["@snipelint/provider-tailwind"]
+description = "snipe's Tailwind CSS rules: conflicting, unknown and misspelt classes; the class table comes from the project's own Tailwind through @snipelint/provider-tailwind (SR-RULE-PACKS)"

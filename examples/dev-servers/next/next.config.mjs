@@ -1,3 +1,3 @@
-import { withCodelaw } from "@codelaw/next";
+import { withSnipe } from "@snipelint/next";
 
-export default withCodelaw({});
+export default withSnipe({});

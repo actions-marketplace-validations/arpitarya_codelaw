@@ -1,3 +1,3 @@
-import codelaw from "@codelaw/vite-plugin";
+import snipe from "@snipelint/vite-plugin";
 
-export default { plugins: [codelaw()], server: { host: "127.0.0.1" } };
+export default { plugins: [snipe()], server: { host: "127.0.0.1" } };

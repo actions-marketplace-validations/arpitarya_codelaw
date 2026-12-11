@@ -1,0 +1,6 @@
+name = "snipelint-rules-pandas"
+version = "0.6.3"
+min_snipe = "0.4.0"
+languages = ["python"]
+presets = ["pandas/recommended"]
+description = "snipe's rules for pandas code, from pandas-vet; PyPI only (SR-RULE-PACKS)"

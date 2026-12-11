@@ -1,4 +1,4 @@
-# `codelaw test --corpus` finding counts (SR-RULE-AUTHORING decision 4).
+# `snipe test --corpus` finding counts (SR-RULE-AUTHORING decision 4).
 # Rewrite with --update-snapshot, and review the change.
 
 [findings]
@@ -42,3 +42,4 @@
 "node/prefer-process-get-builtin-module" = 0
 "node/prefer-promises-dns" = 0
 "node/prefer-promises-fs" = 0
+"node/process-exit-as-throw" = 0
