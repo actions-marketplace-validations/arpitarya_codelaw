@@ -11,7 +11,7 @@ owns:
   - crates/snipe-lsp
   - packaging/vscode
 laws: [L0, L3, L5, L6, L7, L8]
-timestamp: 2026-11-05T18:00:00Z
+timestamp: 2026-12-20T08:00:00Z
 content_sha: ""
 ---
 
@@ -80,7 +80,7 @@ The decider asked for a VS Code extension as well as an LSP. Earlier records nam
    **Quick fixes per choice (W-156, 2026-10-31).** A `suggest` finding with labelled choices ([L4](0006_LAW-4-every-rule-has-a-fix.md) decision 4) gets one quick fix per choice, titled `Fix <rule>: <label> (suggested; check the result)`, the `default` one preferred.
    - **A person's editor runs the `local` profile** ([SR-CONFIG](0110_config.md) decision 10), whether or not `CI` is set in its environment, unless `SNIPE_PROFILE` names another: its verdicts are `snipe check --profile local`'s.
 4. **The VS Code extension `snipe.snipe-vscode`:**
-   - **Source:** `packaging/vscode`, TypeScript. **Contents:** an LSP client (`vscode-languageclient`, MIT; its tree is MIT and ISC), a status-bar item, the look of decision 8, and the commands *Fix all*, *Format*, *Explain rule* (runs `snipe explain`), *Restart server* and *Show output* and *Copy debug info*. Its build and test tools (`typescript`, Apache-2.0; `@types/*`, MIT) are dev-only; `crates/snipe-cli/tests/licences.rs` checks its lockfile.
+   - **Source:** `packaging/vscode`, TypeScript. **Contents:** an LSP client (`vscode-languageclient`, MIT; its tree is MIT, ISC and, since client 12 on 2026-12-20, BlueOak-1.0.0 for `minimatch` — [L2](0004_LAW-2-foss-dependencies.md) decision 2; client 12 needs VS Code 1.91 or later, so `engines.vscode` is `^1.91.0`), a status-bar item, the look of decision 8, and the commands *Fix all*, *Format*, *Explain rule* (runs `snipe explain`), *Restart server* and *Show output* and *Copy debug info*. Its build and test tools (`typescript`, Apache-2.0; `@types/*`, MIT) are dev-only; `crates/snipe-cli/tests/licences.rs` checks its lockfile.
    - **Settings:** `snipe.enable`, `snipe.path`, `snipe.fixOnSave`, `snipe.formatOnSave`, `snipe.logLevel`, `snipe.trace.server`, and decision 8's `snipe.view.*`, `snipe.sidebar`, `snipe.badges.clean`.
    - **Choosing a binary:**
      1. `snipe.path`;
@@ -93,7 +93,7 @@ The decider asked for a VS Code extension as well as an LSP. Earlier records nam
    - **Published to** the VS Code Marketplace and Open VSX, so Kiro, Cursor and VSCodium get it too.
      **Packaged, not yet published (W-95):** CI builds the eight platform `.vsix` files and checks them ([SR-PACKAGES](0107_packages.md) decision 6); the listing waits on the Marketplace publisher `snipe` and the Open VSX namespace `snipe`, which only the decider can create. The README is the listing page, so its links are absolute.
    - **Ruled 2026-10-29, built the same day (W-95): the extension is `snipe.snipe-vscode`** (the decider: *"write the email. You go ahead and write the email and send it out. In the meanwhile, let's go ahead and create the extension under a different name, so at least we can publish it."*). The Marketplace holds the name `snipe` since the 0.2.0 listing was removed, and *"Only Microsoft Marketplace Support can release a deleted extension name"*; Support was asked to release it (email to vsmarketplace@microsoft.com, 2026-10-29). `packaging/vscode/package.json`'s `name` is `snipe-vscode`; the publisher, the commands (`snipe.*`) and the settings (`snipe.*`) are unchanged. If Support releases `snipe`, returning to `snipe.snipe` is a new ruling.
-   - **Display name, ruled 2026-10-29 22:06, built the same day (W-95):** `snipe - Rules for AI Agents: Lint, Format, Spell` — the Marketplace answered *"This extension display name is taken"* for `snipe`, held by the removed listing; the decider first picked `snipe - Linter & Formatter`, then asked for AI and spell in it and chose *"snipe - Rules for AI Agents: Lint, Format, Spell"*. "for AI agents", not "AI-powered": the engine holds no model ([L5](0007_LAW-5-no-model-in-the-engine.md)).
+   - **Display name:** `snipe (snipelint) - Rules for AI Agents: Lint, Format, Spell`, and `keywords` that carry `snipe`, `snipelint` and `lint` (W-203; the decider, 2026-12-16: *"Let's implement everything else"* on the search proposal), so a Marketplace search for "snipe lint" or "snipelint" can match. The rest is the decider's 2026-10-29 ruling (W-95): `snipe` alone is taken on the Marketplace; "for AI agents", not "AI-powered": the engine holds no model ([L5](0007_LAW-5-no-model-in-the-engine.md)).
 5. **Other editors:** the docs give setup snippets for Neovim (`nvim-lspconfig`), Zed, Helix and JetBrains (LSP4IJ). No other first-party plugins are written.
 6. **The repo recommends it.** `snipe init` adds `snipe.snipe-vscode` to `.vscode/extensions.json` ([SR-CONSUMER-LAYOUT](0111_consumer-layout.md)).
 7. **The log (W-74).** The output channel is one VS Code `LogOutputChannel` (timestamps and levels, no dependency) carrying the extension's lines and the server's `window/logMessage`s; stdout is the transport, so the server never prints.
@@ -129,6 +129,11 @@ The decider asked for a VS Code extension as well as an LSP. Earlier records nam
 - **A bundled binary makes the extension larger** (one platform per package). The project's own binary is still preferred.
 - **Project rules update on save, not per keystroke;** that's the price of keeping `lsp_after_edit` small.
 - **2026-11-08 (W-162):** a multi-file fix is offered as one quick fix carrying a `WorkspaceEdit` over every file it touches; save never applies one ([SR-MULTI-FILE-FIXES](0119_multi-file-fixes.md)).
+
+- **Built 2026-12-16.** The LSP message is `what`, `Why:` and `After fix:` on three lines and the hover card no longer repeats it ([L12](0014_LAW-12-every-message-explains-itself.md)); `format/unformatted` is one diagnostic per hunk with the code actions *Format this region* and *Format file* ([L13](0015_LAW-13-flag-the-smallest-span.md)); the VS Code extension reads the parts. (W-200 closed, W-202 built, 2026-12-16)
+
+- **Built 2026-12-18.** The LSP parity test builds its expected text with the three editor lines of [L12](0014_LAW-12-every-message-explains-itself.md). (W-201, 2026-12-18)
+- **Built 2026-12-19.** The LSP test's native rule fixture carries `why`/`after_fix` of [L12](0014_LAW-12-every-message-explains-itself.md). (W-201, 2026-12-19)
 
 ### Alternatives considered
 

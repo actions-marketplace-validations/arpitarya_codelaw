@@ -28,7 +28,10 @@ match:
         - inside: { kind: arguments, stopBy: neighbor }
 type:
   $$MATCH: promise-to-void
-message: "This function returns a Promise where a function returning `void` is expected: nobody awaits it"
+message:
+  what: "A function returning a Promise is used where one returning `void` is expected (line $$LINE)"
+  why: "Whoever calls a `void` callback ignores what it returns, so the Promise is never awaited, a rejection goes unnoticed and the caller carries on before the work is done"
+  after_fix: "Use a caller that waits (`for … of` with `await`, `await Promise.all(…)`) or keep the callback synchronous and handle the Promise inside it; you decide who owns the errors"
 ```
 
 ## How to fix
@@ -66,15 +69,17 @@ export async function main(): Promise<void> {
 
 ```tsx
 async function save(n: number): Promise<void> {}
-[1, 2].forEach(save);
+const items = [1, 2];
+items.forEach(save);
 ```
 
 #### Do
 
 ```tsx
 async function save(n: number): Promise<void> {}
+const items = [1, 2];
 export async function main(): Promise<void> {
-  await Promise.all([1, 2].map(save));
+  await Promise.all(items.map(save));
 }
 ```
 

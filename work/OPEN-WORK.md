@@ -22,44 +22,37 @@ here. Read that record before changing anything below it.
 
 | what the decider decides | filed |
 |---|---|
-| 🔴 **W-126** the CI run for a Rust or pack change takes 24 minutes; the goal was ~5. The cause is a wait, not work: `corpus` (16 jobs) and `perf` (8) use only the Linux x64 binary (ready at 4m46) but wait for all eight builds (15m, the Windows and macOS legs). Take that one build out of the matrix into its own job, sharing its steps through a composite action so the signer workflow `publish.yml` pins (`ci.yml`) does not change? A Rust-change run would end near 15m. It touches the release path and can only be proven by CI on a pushed branch. Recommended: yes, and Claude pushes nothing — you push the branch. [detail](open/W-126-fast-pipeline.md) | 2026-11-28 |
-| ↳ **blocks:** nothing else in the queue | |
-| 🔴 **W-142** ruled 11-24: the framework packs stay PyPI-only and the names are bound just before the release that carries them. Left for you: say when that release is; Claude then fills the PyPI forms in Chrome, you submit them and publish the npm names once by hand. [detail](open/W-142-framework-pack-names.md) | 2026-10-30 |
+| 🔴 **W-208** the four data packages (`browsers`, `polyfills`, `confusables`, `python-deprecations`) are built into every release from now on, but npm and PyPI have never seen the names. When you cut the next release (0.7.1): publish `npm/snipelint-data-*.tgz` once by hand and run `npm-trust.sh`, and add the four PyPI pending publishers one at a time — the steps are in RELEASING.md §*The four data packages*. Recommended: do it with 0.7.1. [detail](open/W-208-publish-data-packages.md) | 2026-12-18 |
 | ↳ **blocks:** nothing else in the queue | |
 
 
 ---
 
-## Open items (9)
+## Open items (8)
 
-### build (2)
+### build (5)
 
-🟣 **W-105** `agent` Type-aware TypeScript: nine rules; helper batched, version watch proven. Ruled 11-24: re-pin to TypeScript 7.1 GA, not the RC; GA was due 2026-11-24 and is not on npm yet (newest `7.1.0-beta`). Merged 10-30. Filed by Arpit (Cowork). [detail](open/W-105-type-aware-engine.md)
-
-
+🟢 **W-209** `agent` `snipe/no-rules` says "no rule pack is configured" when the packs are installed but every rule is `preview`; say to set `preview = true`, and say it too when only some rules are skipped. Filed by Arpit (Claude project voice). [detail](open/W-209-say-preview-is-off.md)
 
 
 
 
+🟢 **W-206** `agent` Graph at scale, design (a): packed cache, a prune that keeps warm runs warm, interned paths, flat adjacency; measured 10k–1M. Filed by Arpit (Cowork). [detail](open/W-206-graph-cache-and-layout.md)
+
+🟡 **W-207** waits on **W-206** `agent` Relink only what an edit changed: the one-file hook under 300 ms at 10k; then the `graph_*` budgets. Filed by Arpit (Cowork). [detail](open/W-207-graph-incremental-relink.md)
+
+🟢 **W-105** `agent` Type-aware TypeScript, nine rules. Re-pinned to 7.1.2 GA 12-19 (PR #12; cold p95 7.0 s, warm 5.0 s on CI). Left: step 7, promotion and the rest of the list. Merged 10-30. Filed by Arpit (Cowork). [detail](open/W-105-type-aware-engine.md)
+
+🟡 **W-188** waits on **W-105** `agent` The JS value-type rows (built 11-09 on one file's facts) ask the type helper; `jsdoc-no-unnecessary-type-assertion`. Filed by Arpit (Cowork). [detail](open/W-188-js-value-rows-type-aware.md)
 
 
+### ci/cd (2)
 
 
+🟢 **W-126** `agent` `build linux-x64-gnu` is its own job since 12-19 (composite action `build-wheel`; `ci.yml` stays the signer), `corpus-pack`, `perf-op` and `action` on it. Left: time three runs (~15m a Rust change, 24m before), then the next release's gate. Filed by Arpit (Cowork). [detail](open/W-126-fast-pipeline.md)
 
+🔴 **W-208** `arpit` Data packages built into every release (12-19); you first-publish the four names with the next release. Split from W-142. Filed by Arpit (Cowork). [detail](open/W-208-publish-data-packages.md)
 
-
-
-🟣 **W-188** waits on **W-105** `agent` The JS value-type rows (built 11-09 on one file's facts) ask the type helper; `jsdoc-no-unnecessary-type-assertion`. Filed by Arpit (Cowork). [detail](open/W-188-js-value-rows-type-aware.md)
-
-
-### ci/cd (3)
-
-
-🔴 **W-126** `arpit` `perf` is split and off the critical path. Measured 11-28: a Rust/pack-change run takes 24m (goal ~5m); `corpus` and `perf` wait 15m for all eight builds, not the one they use. Left: your yes to splitting it out. Filed by Arpit (Cowork). [detail](open/W-126-fast-pipeline.md)
-
-🟢 **W-95** `agent` VS Code extension: Marketplace live (0.4.0); Open VSX by trusted publishing in `publish.yml` since 11-05, proven by the next release. Left: a VSCodium install after it (Open VSX's darwin-arm64 is 0.3.0). Filed by Arpit (Cowork). [detail](open/W-95-publish-vscode-extension.md)
-
-🔴 **W-142** `arpit` Registry names for the new packs (five PyPI framework packs, npm `testing`/`nextjs`, Tailwind's) and data packages (browsers, polyfills, the two new ones), with Fux indexes; before their release. Filed by Arpit (Cowork). [detail](open/W-142-framework-pack-names.md)
 
 ### cleanup (0)
 
@@ -67,17 +60,12 @@ here. Read that record before changing anything below it.
 
 ### reporting and benchmarks (1)
 
-🟡 **W-102** waits on **W-189** `agent` 7 tasks × 9 runs (~$65), `PREREG.md` amended first; once every rule is built. Filed by Arpit (Cowork). [detail](open/W-102-guidance-vs-check-experiment.md)
+🟡 **W-102** waits on **W-188** `agent` 7 tasks × 9 runs (~$65), `PREREG.md` amended first; held 12-20 (Arpit) until the type-aware TS rules land (W-105, W-188). Filed by Arpit (Cowork). [detail](open/W-102-guidance-vs-check-experiment.md)
 
 
 ### record update (0)
 
-### research (3)
+### research (0)
 
-🟢 **W-167** `cowork` Architecture design for graph generation at 100k–1M files: today's pipeline, prior art (Glean, Kythe, SCIP, salsa, Knip, Nx), 2–3 options as a proposal; step 3 reads W-168's numbers. Filed by Arpit (Cowork). [detail](open/W-167-graph-architecture-design.md)
-
-🟢 **W-177** `cowork` Should the Python rows that need a call's return or an imported class ask the project's own type checker (`ty`, pyright, mypy), as TypeScript is asked? SR-PY-INFERENCE decision 8, as a proposal. Filed by Arpit (Cowork). [detail](open/W-177-python-type-checker-research.md)
-
-🟢 **W-189** `cowork` A code-path graph for JS (routes through `await`, loops, `try`) for `require-atomic-updates` and `no-multiple-promise-resolver-calls`. Filed by Arpit (Cowork). [detail](open/W-189-js-code-path-graph-research.md)
 
 ---

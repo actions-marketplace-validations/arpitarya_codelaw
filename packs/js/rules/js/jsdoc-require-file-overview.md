@@ -5,6 +5,7 @@ languages: [javascript, jsx, typescript, tsx]
 fix: manual
 fix_reason: "the file overview is the author's to write"
 fix_exception: authored
+file_wide: true
 stability: preview
 ported_from: [eslint-plugin-jsdoc/require-file-overview]
 since: 0.5.0
@@ -22,7 +23,10 @@ match:
     has:
       kind: comment
       regex: '^/\*\*[^*/][\s\S]*@(file|fileoverview|overview)\b'
-message: "Add a `/** @file … */` block at the top saying what this file is for"
+message:
+  what: "This file has no top-level JSDoc block with `@file`, `@fileoverview` or `@overview` (line $$LINE)"
+  why: "A file overview tells a reader what the module is for before they read its code, and documentation tools group files by it, so this file goes unexplained"
+  after_fix: "You add a `/** @file … */` block at the top saying what the module does; comment only, no behaviour changes, and what it says is yours to write"
 ```
 
 ## How to fix

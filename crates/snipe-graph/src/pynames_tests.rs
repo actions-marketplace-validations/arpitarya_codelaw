@@ -245,6 +245,41 @@ fn the_facts_do_not_change_with_the_cache() {
     assert!(f.imports[1].type_checking && f.imports[1].guarded && !f.imports[0].guarded && !f.imports[2].guarded);
 }
 
+#[test]
+fn a_class_carries_its_methods_parameters_and_decorators() {
+    // W-205: what a subclass in another file reads.
+    let text = "import abc, typing\n@typing.final\n@dataclass(frozen=True)\nclass K(Base, metaclass=abc.ABCMeta):\n    x = 1\n    def __init__(self, a, /, b, c=1, *args, d, e=2, **kw): ...\n    @abc.abstractmethod\n    async def run(self, *, force: bool = False) -> None: ...\n    @staticmethod\n    def make(n: int, *rest: str): ...\n";
+    let f = extract(Language::Python, text).unwrap();
+    let back: FileFacts = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+    assert_eq!(f, back);
+    let k = &f.py.unwrap().classes[0];
+    assert_eq!(k.bases, vec!["Base"]);
+    assert_eq!(k.metaclass.as_deref(), Some("abc.ABCMeta"));
+    assert_eq!(k.decorators, vec!["typing.final", "dataclass"]);
+    let names: Vec<&str> = k.methods.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["__init__", "run", "make"]);
+    let init: Vec<(&str, PyParamKind, bool)> = k.methods[0].params.iter().map(|p| (p.name.as_str(), p.kind, p.default)).collect();
+    assert_eq!(
+        init,
+        [
+            ("self", PyParamKind::PositionalOnly, false),
+            ("a", PyParamKind::PositionalOnly, false),
+            ("/", PyParamKind::Marker, false),
+            ("b", PyParamKind::Positional, false),
+            ("c", PyParamKind::Positional, true),
+            ("args", PyParamKind::VarPositional, false),
+            ("d", PyParamKind::KeywordOnly, false),
+            ("e", PyParamKind::KeywordOnly, true),
+            ("kw", PyParamKind::VarKeyword, false),
+        ]
+    );
+    assert!(k.methods[1].is_async && k.methods[1].decorators == ["abc.abstractmethod"]);
+    let run: Vec<(&str, PyParamKind, bool)> = k.methods[1].params.iter().map(|p| (p.name.as_str(), p.kind, p.default)).collect();
+    assert_eq!(run, [("self", PyParamKind::Positional, false), ("*", PyParamKind::Marker, false), ("force", PyParamKind::KeywordOnly, true)]);
+    let make: Vec<(&str, PyParamKind)> = k.methods[2].params.iter().map(|p| (p.name.as_str(), p.kind)).collect();
+    assert_eq!(make, [("n", PyParamKind::Positional), ("rest", PyParamKind::VarPositional)]);
+}
+
 /// L8 measurement (W-185), not a check: `SNIPE_PY_SAMPLE=<dir> cargo test
 /// -p snipe-graph --release measure_python_facts -- --ignored --nocapture`.
 #[test]
@@ -333,4 +368,23 @@ fn a_private_name_of_another_package() {
         hits(&files, q("imports", "private")),
         vec!["other/use.py:_helper", "other/use.py:public as p", "other/use.py:pkg._impl", "other/use.py:_exit"]
     );
+}
+
+#[test]
+fn a_class_carries_its_assignments_self_stores_and_opaque_bases() {
+    // W-205 step 2: an enum's members, the attributes a subclass inherits,
+    // and whether the ancestry can be followed at all.
+    let text = "class E(Enum):\n    RED = 1\n    a, b = 2, 3\n    def f(self, x):\n        self.y = x\n        self.z, w = 1, 2\n        def g(): self.no = 1\n    @staticmethod\n    def s(): pass\nclass G(Generic[T], Base):\n    pass\nclass O(make_base()):\n    pass\n";
+    let f = extract(Language::Python, text).unwrap();
+    let back: FileFacts = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+    assert_eq!(f, back);
+    let py = f.py.unwrap();
+    let e = &py.classes[0];
+    assert_eq!(e.assigns, ["RED", "a", "b"]);
+    assert_eq!(e.methods[0].self_stores, ["y", "z"]);
+    assert!(e.methods[1].self_stores.is_empty());
+    assert!(!e.opaque);
+    let g = &py.classes[1];
+    assert_eq!((g.bases.clone(), g.subscripted.clone(), g.opaque), (vec!["Generic".to_owned(), "Base".to_owned()], vec!["Generic".to_owned()], false));
+    assert!(py.classes[2].opaque);
 }

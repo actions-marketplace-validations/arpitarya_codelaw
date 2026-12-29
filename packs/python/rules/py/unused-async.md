@@ -19,12 +19,17 @@ match:
   kind: function_definition
   regex: '^async\s'
   all:
+    - has: {field: name, pattern: $AT_SPAN}
     - not: {has: {stopBy: end, any: [{kind: await}, {regex: '^async\s+(for|with)\b'}, {kind: yield}]}}
     - not: {inside: {kind: decorated_definition}}
     - not: {inside: {kind: function_definition, stopBy: end}}
     - not: {inside: {kind: block, inside: {kind: class_definition}}}
     - has: {field: body, kind: block, not: {regex: '^(pass|\.\.\.|raise NotImplementedError.*)$'}}
-message: "This async function never awaits; make it a plain `def`"
+at: "$AT_SPAN"
+message:
+  what: "This `async def` never awaits, and uses no `async for` or `async with` (line $$LINE)"
+  why: "A coroutine that never awaits gives no concurrency; every caller still pays the cost and ceremony of awaiting it, and a forgotten `await` on its result becomes a silent bug"
+  after_fix: "You remove `async` here and every `await` at the call sites; callers then get the value directly, so check anything that passes this function where a coroutine function is expected"
 ```
 
 ## How to fix

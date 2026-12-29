@@ -5,6 +5,7 @@ languages: [javascript, jsx, typescript, tsx]
 fix: manual
 fix_reason: "what replaces the syntax is the project's convention, which the code does not hold"
 fix_exception: value
+file_wide: true
 stability: preview
 options:
   patterns: { type: "string[]", default: [], description: "ast-grep patterns for the syntax that may not be used (`for ($K in $O) $B`, `Object.assign($$$ARGS)`)" }
@@ -26,6 +27,9 @@ In `snipe.toml`, under `[rules]`: `"js/no-restricted-syntax" = { severity = "err
 
 ```snipe
 native: js/no-restricted-syntax
+message:
+  why: "A team bans a construct (`for...in`, `with`, a legacy API) with the rule's message saying what to use"
+  after_fix: "The restricted syntax is rewritten as the project's message says"
 ```
 
 ## How to fix

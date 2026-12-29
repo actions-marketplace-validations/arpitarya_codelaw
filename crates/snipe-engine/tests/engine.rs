@@ -70,7 +70,7 @@ fn eqeq() -> String {
         "acme/eqeqeq",
         &[Language::Javascript, Language::Typescript],
         "auto",
-        "match:\n  pattern: $A == $B\nmessage: \"Use === instead of ==\"\nfix: \"$A === $B\"",
+        "match:\n  pattern: $A == $B\nmessage:\n  what: \"Use === instead of ==\"\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"\nfix: \"$A === $B\"",
         &[(Language::Javascript, "a == b;", "a === b;"), (Language::Typescript, "a == b;", "a === b;")],
     )
 }
@@ -189,7 +189,7 @@ fn pack_errors_stop_the_run() {
     let e = r.project().err().unwrap().to_string();
     assert!(e.contains("needs snipe 99.0.0 or newer") && e.contains("upgrade snipe"), "{e}");
 
-    let native = rule("js/future", &[Language::Javascript], "manual", "native: js/not-yet-built", &[(Language::Javascript, "x", "y")]);
+    let native = rule("js/future", &[Language::Javascript], "manual", "native: js/not-yet-built\nmessage:\n  why: \"test\"\n  after_fix: \"test\"", &[(Language::Javascript, "x", "y")]);
     pack(&r, "node_modules/@snipelint/rules-js", "@snipelint/rules-js", "0.1.0", &[("js/eqeqeq", js_eqeq()), ("js/future", native)], &[("js/recommended", "")]);
     let e = r.project().err().unwrap().to_string();
     assert!(e.contains("`native: js/not-yet-built` is not an engine rule") && e.contains("needs snipe 0.1.0 or newer"), "{e}");
@@ -202,7 +202,7 @@ fn native_rule_from_a_first_party_pack() {
         "js/no-unreachable",
         &[Language::Javascript],
         "suggest",
-        "native: js/no-unreachable",
+        "native: js/no-unreachable\nmessage:\n  why: \"test\"\n  after_fix: \"test\"",
         &[(Language::Javascript, "function f() { return 1; g(); }", "function f() { return 1; }")],
     );
     pack(&r, "node_modules/@snipelint/rules-js", "@snipelint/rules-js", "0.1.0", &[("js/no-unreachable", text)], &[("js/recommended", "[rules]\n\"js/no-unreachable\" = \"error\"\n")]);
@@ -225,14 +225,14 @@ fn per_finding_rung_and_choices() {
         "acme/no-var",
         &[Language::Javascript],
         "auto",
-        "match:\n  kind: variable_declaration\nauto_when:\n  not: { has: { kind: variable_declarator, has: { kind: identifier, regex: '^keep' } } }\nmessage: \"no var\"\nfix: \"let x = 1;\"",
+        "match:\n  kind: variable_declaration\nauto_when:\n  not: { has: { kind: variable_declarator, has: { kind: identifier, regex: '^keep' } } }\nmessage:\n  what: \"no var\"\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"\nfix: \"let x = 1;\"",
         &[(Language::Javascript, "var x = 1;", "let x = 1;")],
     );
     let choices = rule(
         "acme/no-debugger",
         &[Language::Javascript],
         "suggest",
-        "match:\n  kind: debugger_statement\nmessage: \"no debugger\"\nfix:\n  choices:\n    - label: remove it\n      default: true\n      fix: \"\"\n    - label: log instead\n      fix: \"console.log('here');\"",
+        "match:\n  kind: debugger_statement\nmessage:\n  what: \"no debugger\"\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"\nfix:\n  choices:\n    - label: remove it\n      default: true\n      fix: \"\"\n    - label: log instead\n      fix: \"console.log('here');\"",
         &[(Language::Javascript, "debugger;", "")],
     );
     r.file(".snipe/rules/acme/no-var.md", &auto).file(".snipe/rules/acme/no-debugger.md", &choices);
@@ -256,7 +256,7 @@ fn per_finding_rung_and_choices() {
 #[test]
 fn a_project_lowers_a_fix_and_cannot_raise_it() {
     let r = Repo::new("lower");
-    let auto = rule("acme/no-var", &[Language::Javascript], "auto", "match:\n  kind: variable_declaration\nmessage: \"no var\"\nfix: \"let x = 1;\"", &[(Language::Javascript, "var x = 1;", "let x = 1;")]);
+    let auto = rule("acme/no-var", &[Language::Javascript], "auto", "match:\n  kind: variable_declaration\nmessage:\n  what: \"no var\"\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"\nfix: \"let x = 1;\"", &[(Language::Javascript, "var x = 1;", "let x = 1;")]);
     r.file(".snipe/rules/acme/no-var.md", &auto).file("a.js", "var x = 1;\n");
     r.file("snipe.toml", "[rules]\n\"acme/no-var\" = { severity = \"error\", fix = \"suggest\" }\n");
     let d = r.check();
@@ -267,7 +267,7 @@ fn a_project_lowers_a_fix_and_cannot_raise_it() {
     let d = r.check();
     assert_eq!(d[0].fix, FixClass::Manual);
     assert!(d[0].edits.is_empty() && d[0].steps.iter().any(|s| s.contains("make this edit by hand: replace `var x = 1;` with `let x = 1;`")), "{:?}", d[0].steps);
-    let suggest = rule("acme/no-dbg", &[Language::Javascript], "suggest", "match:\n  kind: debugger_statement\nmessage: \"x\"\nfix: \"\"", &[(Language::Javascript, "debugger;", "")]);
+    let suggest = rule("acme/no-dbg", &[Language::Javascript], "suggest", "match:\n  kind: debugger_statement\nmessage:\n  what: \"x\"\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"\nfix: \"\"", &[(Language::Javascript, "debugger;", "")]);
     r.file(".snipe/rules/acme/no-dbg.md", &suggest);
     r.file("snipe.toml", "[rules]\n\"acme/no-dbg\" = { severity = \"error\", fix = \"auto\" }\n");
     let e = r.project().err().unwrap().to_string();
@@ -280,7 +280,7 @@ fn a_project_lowers_a_fix_and_cannot_raise_it() {
 #[test]
 fn a_kind_no_grammar_has_is_refused() {
     let r = Repo::new("badkind");
-    let text = rule("acme/typo", &[Language::Javascript, Language::Typescript], "manual", "match:\n  kind: lexical_declaraton\nmessage: x", &[(Language::Javascript, "let a;", "a;"), (Language::Typescript, "let a;", "a;")]);
+    let text = rule("acme/typo", &[Language::Javascript, Language::Typescript], "manual", "match:\n  kind: lexical_declaraton\nmessage:\n  what: x\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"", &[(Language::Javascript, "let a;", "a;"), (Language::Typescript, "let a;", "a;")]);
     r.file(".snipe/rules/acme/typo.md", &text);
     let e = r.project().err().unwrap().to_string();
     assert!(e.contains("`kind: lexical_declaraton` is not a node kind of javascript, typescript"), "{e}");
@@ -304,7 +304,7 @@ fn ejected_rule_shadows_the_pack_rule() {
     let loaded = p.rules.get("js/eqeqeq").unwrap();
     assert_eq!(loaded.source.label(), "local");
     assert_eq!(loaded.shadows, ["@snipelint/rules-js@0.1.0"]);
-    assert_eq!(r.check()[0].message, "Local: use ===");
+    assert_eq!(r.check()[0].message, "Local: use === — the fixture rule flags this spot as a problem. Fixing: fixing it removes the flagged spot.");
 }
 
 #[test]
@@ -367,13 +367,13 @@ fn markdown_inline_rules_run_on_inline_content() {
         "acme/no-http-links",
         &[Language::Markdown],
         "manual",
-        "match:\n  kind: link_destination\n  regex: ^http://\nmessage: \"Use https: $$MATCH\"",
+        "match:\n  kind: link_destination\n  regex: ^http://\nmessage:\n  what: \"Use https: $$MATCH\"\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"",
         &[(Language::Markdown, "[a](http://x.org)", "[a](https://x.org)")],
     );
     r.file(".snipe/rules/acme/no-http-links.md", &text).file("README.md", "# Title\n\nSee [the site](http://example.org) and [docs](https://ok.org).\n");
     let d = r.check();
     assert_eq!(summary(&d), ["README.md:3:16 acme/no-http-links manual"]);
-    assert_eq!(d[0].message, "Use https: http://example.org");
+    assert_eq!(d[0].message, "Use https: http://example.org — the fixture rule flags this spot as a problem. Fixing: fixing it removes the flagged spot.");
 }
 
 #[test]
@@ -410,7 +410,7 @@ fn crlf_and_bom_are_preserved() {
         "acme/exports-at-end",
         &[Language::Typescript],
         "auto",
-        "match:\n  kind: export_statement\n  has: { field: declaration, pattern: $DECL }\nmessage: export at the end\nfix:\n  - strip-export-keyword: $DECL\n  - collect-into-block: { target: $DECL, block: \"export { $$$NAMES };\", type_block: \"export type { $$$TYPE_NAMES };\" }",
+        "match:\n  kind: export_statement\n  has: { field: declaration, pattern: $DECL }\nmessage:\n  what: export at the end\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"\nfix:\n  - strip-export-keyword: $DECL\n  - collect-into-block: { target: $DECL, block: \"export { $$$NAMES };\", type_block: \"export type { $$$TYPE_NAMES };\" }",
         &[(Language::Typescript, "export const a = 1;", "const a = 1;\nexport { a };")],
     );
     r.file(".snipe/rules/acme/exports-at-end.md", &collect).file("a.ts", "\u{feff}export const a = 1;\r\nexport function f() {}\r\n");
@@ -478,7 +478,7 @@ fn check_source_matches_check() {
 /// The panic fixture (SR-ARCHITECTURE decision 25): a first-party pack whose
 /// `js/test-panic` rule runs the `test/panic` native rule, which panics.
 fn panic_pack(r: &Repo, severity: &str) {
-    let text = rule("js/test-panic", &[Language::Javascript], "manual", "native: test/panic", &[(Language::Javascript, "x", "y")]);
+    let text = rule("js/test-panic", &[Language::Javascript], "manual", "native: test/panic\nmessage:\n  why: \"test\"\n  after_fix: \"test\"", &[(Language::Javascript, "x", "y")]);
     let preset = format!("[rules]\n\"js/test-panic\" = \"{severity}\"\n\"js/eqeqeq\" = \"warn\"\n");
     pack(r, "node_modules/@snipelint/rules-js", "@snipelint/rules-js", "0.1.0", &[("js/test-panic", text), ("js/eqeqeq", js_eqeq())], &[("js/recommended", &preset)]);
     r.file("snipe.toml", "extends = [\"snipe:js/recommended\"]\n");
@@ -552,7 +552,7 @@ fn a_fix_writes_through_a_symlink() {
 fn a_pack_that_copies_a_first_party_name_is_still_third_party() {
     let r = Repo::new("fakefirstparty");
     let native = || {
-        rule("js/no-unreachable", &[Language::Javascript], "suggest", "native: js/no-unreachable", &[(Language::Javascript, "function f() { return 1; g(); }", "function f() { return 1; }")])
+        rule("js/no-unreachable", &[Language::Javascript], "suggest", "native: js/no-unreachable\nmessage:\n  why: \"test\"\n  after_fix: \"test\"", &[(Language::Javascript, "function f() { return 1; g(); }", "function f() { return 1; }")])
     };
     pack(&r, "vendor/js", "@snipelint/rules-js", "0.1.0", &[("js/no-unreachable", native())], &[("js/recommended", "")]);
     r.file("snipe.toml", "extends = [\"path:vendor/js\"]\n");
@@ -579,7 +579,7 @@ fn a_symlink_cycle_in_pack_data_ends() {
 #[test]
 fn the_verifier_refuses_a_fix_that_makes_a_new_rule_fire() {
     let r = Repo::new("verifynew");
-    let strict = rule("acme/no-strict-eq", &[Language::Javascript], "manual", "match:\n  pattern: $A === $B\nmessage: no ===", &[(Language::Javascript, "a === b;", "a == b;")]);
+    let strict = rule("acme/no-strict-eq", &[Language::Javascript], "manual", "match:\n  pattern: $A === $B\nmessage:\n  what: no ===\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"", &[(Language::Javascript, "a === b;", "a == b;")]);
     r.file(".snipe/rules/acme/eqeqeq.md", &eqeq()).file(".snipe/rules/acme/no-strict-eq.md", &strict).file("a.js", "a == b;\n");
     let report = r.project().unwrap().fix(&[], &FixOptions::default()).unwrap();
     assert_eq!(r.read("a.js"), "a == b;\n", "the fix would make acme/no-strict-eq fire");
@@ -592,7 +592,7 @@ fn the_verifier_refuses_a_fix_that_makes_a_new_rule_fire() {
         "acme/strict-to-call",
         &[Language::Javascript],
         "auto",
-        "match:\n  pattern: $A === $B\nmessage: use eq()\nfix: \"eq($A, $B)\"",
+        "match:\n  pattern: $A === $B\nmessage:\n  what: use eq()\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"\nfix: \"eq($A, $B)\"",
         &[(Language::Javascript, "a === b;", "eq(a, b);")],
     );
     fs::remove_file(r.0.join(".snipe/rules/acme/no-strict-eq.md")).unwrap();
@@ -604,7 +604,7 @@ fn the_verifier_refuses_a_fix_that_makes_a_new_rule_fire() {
 #[test]
 fn the_verifier_counts_syntax_errors_inside_regions() {
     let r = Repo::new("verifyregion");
-    let breaking = rule("acme/break", &[Language::Javascript], "auto", "match:\n  pattern: $A == $B\nmessage: x\nfix: \"$A == ($B\"", &[(Language::Javascript, "a == b;", "a == (b;")]);
+    let breaking = rule("acme/break", &[Language::Javascript], "auto", "match:\n  pattern: $A == $B\nmessage:\n  what: x\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"\nfix: \"$A == ($B\"", &[(Language::Javascript, "a == b;", "a == (b;")]);
     r.file(".snipe/rules/acme/break.md", &breaking).file("a.html", "<p>x</p>\n<script>\n  a == b;\n</script>\n");
     let report = r.project().unwrap().fix(&[], &FixOptions::default()).unwrap();
     assert_eq!(r.read("a.html"), "<p>x</p>\n<script>\n  a == b;\n</script>\n", "the JavaScript would no longer parse");
@@ -709,7 +709,7 @@ fn target_rules_check_and_fix_json_yaml_and_toml() {
         "acme/strict",
         &[Language::Json, Language::Yaml, Language::Toml],
         "auto",
-        "target: options\nassert: { path: { strict: { present: true, equals: true } } }\nmessage: \"`$PATH` turns on `strict`\"\nfix:\n  - when: { path: { strict: { present: true } } }\n    then: [{ ensure-key: { key: strict, value: true } }]\n    else: [{ ensure-key: { key: strict, value: true } }, sort-keys]",
+        "target: options\nassert: { path: { strict: { present: true, equals: true } } }\nmessage:\n  what: \"`$PATH` turns on `strict`\"\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"\nfix:\n  - when: { path: { strict: { present: true } } }\n    then: [{ ensure-key: { key: strict, value: true } }]\n    else: [{ ensure-key: { key: strict, value: true } }, sort-keys]",
         &[
             (Language::Json, "{ \"options\": {} }", "{ \"options\": { \"strict\": true } }"),
             (Language::Yaml, "options: {}", "options: { strict: true }"),
@@ -725,7 +725,7 @@ fn target_rules_check_and_fix_json_yaml_and_toml() {
     // The rule file's own front matter is YAML too, but a `target:` rule
     // without `host:` reads whole files only.
     assert_eq!(summary(&d), ["a.json:2:3 acme/strict auto", "b.yaml:2:1 acme/strict auto", "c.toml:1:1 acme/strict auto"], "{:?}", d.iter().map(|d| &d.note).collect::<Vec<_>>());
-    assert_eq!(d[0].message, "`options` turns on `strict`");
+    assert_eq!(d[0].message, "`options` turns on `strict` — the fixture rule flags this spot as a problem. Fixing: fixing it removes the flagged spot.");
     r.project().unwrap().fix(&[], &FixOptions::default()).unwrap();
     assert_eq!(r.read("a.json"), "{\n  \"options\": {\n    \"strict\": true\n  }\n}\n");
     // `else`: the key is written and the keys sorted, each comment moving
@@ -744,14 +744,14 @@ fn target_rules_refuse_what_they_cannot_do() {
         "acme/sorted",
         &[Language::Json],
         "auto",
-        "target: deps\nassert: { sorted: true }\nmessage: Sort `$PATH`\nfix: [sort-keys]",
+        "target: deps\nassert: { sorted: true }\nmessage:\n  what: Sort `$PATH`\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"\nfix: [sort-keys]",
         &[(Language::Json, "{ \"deps\": { \"b\": 1, \"a\": 2 } }", "{ \"deps\": { \"a\": 2, \"b\": 1 } }")],
     );
     r.file(".snipe/rules/acme/sorted.md", &sorted).file("a.json", "{ \"deps\": { \"b\": 1, /* keep */ \"a\": 2 } }\n");
     let d = r.check();
     assert_eq!(summary(&d), ["a.json:1:3 acme/sorted manual"]);
     assert!(d[0].note.as_deref().is_some_and(|n| n.contains("comments")), "{:?}", d[0].note);
-    let js = rule("acme/js-target", &[Language::Javascript], "manual", "target: x\nassert: { present: true }\nmessage: m", &[(Language::Javascript, "a;", "b;")]);
+    let js = rule("acme/js-target", &[Language::Javascript], "manual", "target: x\nassert: { present: true }\nmessage:\n  what: m\n  why: \"the fixture rule flags this spot as a problem\"\n  after_fix: \"fixing it removes the flagged spot\"", &[(Language::Javascript, "a;", "b;")]);
     r.file(".snipe/rules/acme/js-target.md", &js);
     let Err(EngineError::Load(e)) = r.project() else { panic!("a `target:` rule for JavaScript loaded") };
     assert!(e.iter().any(|e| e.message.contains("`target:` rules read JSON, YAML and TOML")), "{e:?}");
@@ -761,7 +761,7 @@ fn target_rules_refuse_what_they_cannot_do() {
 /// an option of the wrong type is a load error.
 #[test]
 fn a_size_rule_reports_its_measured_value() {
-    let text = rule("js/max-lines", &[Language::Javascript], "manual", "native: js/max-lines", &[(Language::Javascript, "x", "y")])
+    let text = rule("js/max-lines", &[Language::Javascript], "manual", "native: js/max-lines\nmessage:\n  why: \"test\"\n  after_fix: \"test\"", &[(Language::Javascript, "x", "y")])
         .replace("stability: stable\n", "stability: stable\noptions:\n  max: { type: \"integer\", default: 300 }\n");
     let build = |name: &str, options: &str| {
         let r = Repo::new(name);
@@ -773,7 +773,7 @@ fn a_size_rule_reports_its_measured_value() {
     let d = r.check();
     assert_eq!(summary(&d), ["a.js:3:1 js/max-lines manual"]);
     assert_eq!(d[0].data, Some(serde_json::json!({ "lines": 4, "max": 2 })));
-    assert_eq!(d[0].message, "4 lines (max 2; blank lines and comments not counted)");
+    assert!(d[0].message.starts_with("4 lines (max 2; blank lines and comments not counted); line 3 `c();` is the first past it — test."), "{}", d[0].message);
     let wrong = build("size-wrong", "max = \"2\"");
     let e = wrong.project().err().unwrap().to_string();
     assert!(e.contains("option `max` must be a `integer`"), "{e}");

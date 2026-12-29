@@ -5,8 +5,8 @@ description: "Arpit, 2026-10-27 (W-36 R4): measure whether an agent with Fux and
 item: W-102
 filed: 2026-10-27
 filed_by: "Arpit (Cowork, Opus 5.5)"
-updated: 2026-11-09
-updated_by: "Arpit (Cowork, Opus 5.5): W-139 closed 2026-11-09 — its blocker moved to the items that took W-139's rows"
+updated: 2026-12-20
+updated_by: "Claude Code (Opus 5.5): Arpit held the run, 2026-12-20"
 ball: agent
 ---
 
@@ -165,7 +165,7 @@ step 4's README line (W-35's rule); (4) on close, the Ownership row passes to a 
 
 ## Blockers
 
-- **W-139** — ruled 2026-11-05: the run waits until every rule is built. W-139 closed 2026-11-09; the rules still to build are W-176, W-178, W-180–W-187, W-189, W-190 and W-193–W-196.
+- **W-139** — ruled 2026-11-05: the run waits until every rule is built. W-139 closed 2026-11-09; the rules still to build are W-176, W-178, W-180–W-187, W-189 (closed 2026-12-18; its rules are W-204, closed 2026-12-19), W-190 and W-193–W-196. All are closed as of 2026-12-19; W-188 (JS value-type rows on the type helper) and W-105's type-aware rules are still open, and the run costs ~$65, so it starts on Arpit's go.
 
 ## Record affected
 
@@ -179,3 +179,5 @@ No SR affected — an experiment. README by W-35's rule.
 ## Later — rework
 
 Not measured in this run: extra agent turns, tokens and cost per arm, the second headline (*"and it saves you X in tokens"*). Backlog: B-072.
+
+**Arpit, 2026-12-20 (decision card):** on *"Run the W-102 guidance experiment now, at about $65 in model runs?"* he chose **"Hold until the TS rules land"**: the run waits for W-105's type-aware rules and W-188.

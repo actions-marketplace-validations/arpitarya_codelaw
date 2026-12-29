@@ -3,6 +3,7 @@ id: py/unsorted-imports
 title: "Imports are sorted"
 languages: [python]
 fix: auto
+file_wide: true
 stability: preview
 options:
   known_first_party: { type: "string[]", default: [], description: "top-level modules that belong to this project" }
@@ -17,6 +18,9 @@ Each block of consecutive imports is in isort's order: sections (`__future__`, s
 
 ```snipe
 native: py/unsorted-imports
+message:
+  why: "A fixed order makes imports easy to scan and stops merge conflicts from reordering"
+  after_fix: "The imports are sorted, so a diff that adds one stays small; what is imported does not change"
 ```
 
 ## Examples

@@ -30,7 +30,7 @@ pub use predicate::{Predicate, Subject, parse_predicates};
 pub use target::{CompiledTarget, Pred, Slot, TargetFinding, compile_target};
 pub use types::{TypeExpr, parse_types};
 
-use ast_grep_config::{DeserializeEnv, RuleCore, SerializableRuleCore};
+use ast_grep_config::{DeserializeEnv, RuleCore, SerializableGlobalRule, SerializableRuleCore};
 use ast_grep_core::Matcher;
 use ast_grep_core::matcher::MatcherExt;
 use snipe_lang::{Grammar, SyntaxNode};
@@ -66,9 +66,17 @@ pub struct Match {
     /// `substring`, `convert`): text with no span, for templates only
     /// (SR-RULE-FORMAT decision 3b; W-162).
     pub transformed: BTreeMap<String, String>,
+    /// The span of the rule's `at:` capture, when it has one and the
+    /// capture is bound: the finding's range (SR-LAW-13 decision 1).
+    pub at: Option<(usize, usize)>,
 }
 
 impl Match {
+    /// The finding's range: the `at:` capture's span, else the match's.
+    pub fn flag(&self) -> (usize, usize) {
+        self.at.unwrap_or((self.start, self.end))
+    }
+
     /// The source span a multi-capture covers, or `None` if it is empty.
     pub fn multi_span(&self, name: &str) -> Option<(usize, usize)> {
         let m = self.multi.get(name)?;
@@ -87,6 +95,10 @@ pub struct CompiledMatch {
     types: Vec<(String, TypeExpr)>,
     /// The names `transform:` defines.
     transform_vars: Vec<String>,
+    /// `at:`'s capture name, without its `$` or `$$$`.
+    at: Option<String>,
+    /// `at:`'s `regex:`, searched within the capture's (or the match's) text.
+    at_regex: Option<regex::Regex>,
     /// The parents a node may have for this rule to be asked about it.
     gate: ParentGate,
     /// Keeps the shared regexes its matchers name alive.
@@ -134,19 +146,26 @@ impl SharedRegexes {
                 }
             }
         }
-        let globals = ast_grep_config::GlobalRules::default();
+        // Only regexes that compile are shared; one that does not is left
+        // inline, where its rule reports it. ast-grep-config 0.51.4 builds a
+        // registry only through `parse_global_utils` (`GlobalRules::insert` is
+        // private since), so the checked ones are registered in one call.
         let mut ids = std::collections::HashMap::new();
+        let mut utils = Vec::new();
         for re in found {
             let id = format!("__snipe_regex_{}", ids.len());
-            let core = serde_json::from_value::<SerializableRuleCore>(serde_json::json!({ "rule": { "regex": re } }))
-                .ok()
-                .and_then(|s| s.get_matcher(DeserializeEnv::new(Grammar::JavaScript)).ok());
+            let core = serde_json::from_value::<SerializableRuleCore>(serde_json::json!({ "rule": { "regex": re } })).ok();
             if let Some(core) = core
-                && globals.insert(&id, core, None).is_ok()
+                && core.get_matcher(DeserializeEnv::new(Grammar::JavaScript)).is_ok()
             {
+                utils.push(SerializableGlobalRule { core, id: id.clone(), arguments: None, language: Grammar::JavaScript });
                 ids.insert(re, id);
             }
         }
+        let globals = DeserializeEnv::parse_global_utils(utils).unwrap_or_else(|_| {
+            ids.clear();
+            ast_grep_config::GlobalRules::default()
+        });
         SharedRegexes { globals, ids: Arc::new(ids) }
     }
 }
@@ -314,7 +333,7 @@ pub fn compile(rule: &RuleFile, grammar: Grammar, data: &BTreeMap<String, Arc<se
 /// [`compile`], naming the regexes `shared` holds instead of compiling them
 /// again.
 pub fn compile_shared(rule: &RuleFile, grammar: Grammar, data: &BTreeMap<String, Arc<serde_json::Value>>, shared: &SharedRegexes) -> Result<CompiledMatch, String> {
-    let BlockKind::Match { rule: matcher, constraints, utils, predicates, types, auto_when, transform } = &rule.block.kind else {
+    let BlockKind::Match { rule: matcher, constraints, utils, predicates, types, auto_when, transform, at } = &rule.block.kind else {
         return Err("not a `match:` rule".into());
     };
     let (matcher, constraints, utils) = (&matcher.value(), constraints.as_ref().map(snipe_rules::Json::value), utils.as_ref().map(snipe_rules::Json::value));
@@ -361,8 +380,22 @@ pub fn compile_shared(rule: &RuleFile, grammar: Grammar, data: &BTreeMap<String,
             return Err(format!("`where:` names `{var}`, but `$$${name}` captures a list of nodes; a predicate applies to one node (`$NAME`)"));
         }
     }
+    let at_regex = match at.as_ref().and_then(|a| a.regex.as_deref()) {
+        Some(r) => Some(regex::Regex::new(r).map_err(|e| format!("`at:`'s `regex:` is not a regex: {e}"))?),
+        None => None,
+    };
+    let at = match at.as_ref().and_then(|a| a.capture.as_deref()) {
+        Some(a) => {
+            let name = a.trim_start_matches('$');
+            if !core.defined_vars().contains(name) || transform_vars.iter().any(|t| t == name) {
+                return Err(format!("`at:` names `{a}`, which `match:` does not capture"));
+            }
+            Some(name.to_owned())
+        }
+        None => None,
+    };
     let gate = ParentGate::of(matcher, utils.as_ref(), grammar);
-    Ok(CompiledMatch { core, auto_when, predicates, types, transform_vars, gate, _shared: shared.clone() })
+    Ok(CompiledMatch { core, auto_when, predicates, types, transform_vars, at, at_regex, gate, _shared: shared.clone() })
 }
 
 impl CompiledMatch {
@@ -448,8 +481,30 @@ impl CompiledMatch {
                 multi.insert(var.to_owned(), nodes.iter().map(captured).collect());
             }
         }
-        Some(Match { start: range.start, end: range.end, kind: m.kind().to_string(), single, multi, auto, transformed })
+        // `at:` (decision 3g): an unbound or empty capture flags the match.
+        let mut at = self.at.as_ref().and_then(|a| match single.get(a) {
+            Some(c) => Some((c.start, c.end)),
+            None => multi.get(a).and_then(|v: &Vec<Captured>| Some((v.first()?.start, v.last()?.end))),
+        });
+        // `at:`'s `regex:` narrows within that span (or the match's): its
+        // first match, or that match's first group; no match leaves it.
+        if let Some(re) = &self.at_regex {
+            let (s, e) = at.unwrap_or((range.start, range.end));
+            if let Some(narrow) = regex_span(re, source, s, e) {
+                at = Some(narrow);
+            }
+        }
+        Some(Match { start: range.start, end: range.end, kind: m.kind().to_string(), single, multi, auto, transformed, at })
     }
+}
+
+/// The first match of `re` in `source[start..end]`, or its first group
+/// when the regex has one and it took part, as source offsets. An empty
+/// match is no narrowing.
+fn regex_span(re: &regex::Regex, source: &str, start: usize, end: usize) -> Option<(usize, usize)> {
+    let caps = re.captures(source.get(start..end)?)?;
+    let m = caps.get(1).or_else(|| caps.get(0))?;
+    (!m.is_empty()).then(|| (start + m.start(), start + m.end()))
 }
 
 /// Replace `$OPTION.<name>` in a message with the option as the project
@@ -542,6 +597,9 @@ fn interpolate_with(template: &str, m: &Match, source: &str, strict: bool) -> Re
             let name = &template[name_start..name_start + name_len];
             let value = if dollars == 2 && name == "MATCH" {
                 Some(source[m.start..m.end].to_owned())
+            } else if dollars == 2 && name == "LINE" {
+                // L12: the spot, for a rule whose match must not be printed (a secret).
+                Some((source[..m.start].bytes().filter(|b| *b == b'\n').count() + 1).to_string())
             } else if name_len > 0 && dollars == 3 {
                 m.multi_span(name).map(|(s, e)| source[s..e].to_owned()).or_else(|| m.single.get(name).map(|c| c.text.clone()))
             } else if name_len > 0 && dollars == 1 {

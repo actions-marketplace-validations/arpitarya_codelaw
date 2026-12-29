@@ -4,6 +4,69 @@ Every user-visible change, newest first. The format follows [Keep a Changelog](h
 
 ## Unreleased
 
+### Changed
+
+- **The editor extension needs VS Code 1.91 or later:** it moves to vscode-languageclient 12, which requires it (VS Code 1.82 before). Its logs show the language client's own level for each line.
+- **Engine dependencies on their new major releases:** Ruff 0.0.23 (Python formatting), markup_fmt 0.28 (HTML), ast-grep 0.51.4, serde-saphyr 3, similar 3, blake3 1.8.9 — ratified in [SR-LAW-11](records/0013_LAW-11-dependencies.md). Formatting output can differ where those engines changed theirs.
+
+## 0.7.1 — 2026-12-20
+
+**Every native rule explains itself, findings cover less, and the dependency and security fixes.** The 1,023 rules built in Rust now carry the why and the after-fix of [SR-LAW-12](records/0014_LAW-12-every-message-explains-itself.md); 65 rules flag only the part that is wrong; the editor extension moves past a `semver` advisory.
+
+```bash
+npx snipelint@0.7.1 init     # a Node repo: installs the @snipelint/rules-* it needs
+uvx snipelint@0.7.1 init     # a Python repo: installs the snipelint-rules-* it needs
+```
+
+### Fixed
+
+- **Editor extension: `semver` 7.8.6:** the extension's lockfile moves past the ReDoS in `semver`'s range parsing (GitHub advisory, Dependabot alert 6).
+- **Engine dependencies moved to their latest patch and minor releases:** tree-sitter 0.27.3 and tree-sitter-md 0.5.4, clap 4.6.10, ignore 0.4.35, globset 0.4.22, pulldown-cmark 0.13.6, regex 1.13.2, serde 1.0.230, serde_json 1.0.157 — each inside the tree [SR-LAW-11](records/0013_LAW-11-dependencies.md) ratified. The grammar change empties the result cache once.
+- **CI's actions** move to checkout 7, setup-node 7, setup-python 7, upload-artifact 7 and download-artifact 8.
+
+### Changed
+
+- **TypeScript 7.1.2 (W-105):** the type-aware rules now run on TypeScript's 7.1.2 release instead of the release candidate.
+- **The four data packages ship with every release (W-208):** `@snipelint/data-*` and `snipelint-data-*` (browsers, polyfills, confusables, python-deprecations) are built and published by the release, each with its own dated version.
+- **Found by its name (W-203, W-95):** at 0.7.0 the extension is first for "snipe lint" on the VS Code Marketplace, on Open VSX and in VSCodium; the repository is first on GitHub.
+- **Faster CI (W-126):** the Linux build is its own job, so the checks that need it start sooner.
+- **Python class rules follow an imported base (W-205):** with `py/project`, sixteen of Pylint's class rules (`arguments-differ`, `abstract-method`, `super-init-not-called`, `subclassed-final-class` and the rest) judge a class against a base another file of the project defines, read from that file's graph facts; a change to the base re-checks the subclass. `py/project` now turns these rules on, at `py/pylint`'s level
+- **The project graph knows a Python class's methods (W-205):** its methods with their parameters and decorators, and the class's decorators and metaclass, the facts the class rules will read across files. The graph's cache is rebuilt once.
+- **New preview rule `js/no-multiple-promise-resolver-calls` (W-204):** inside `new Promise((resolve, reject) => …)`, a `resolve` or `reject` that an earlier one can reach on some path is reported — a missing `return`, a call in a loop, or a `catch` reached after `resolve`. It runs on a new flow walk of each function (SR-CODE-PATH-GRAPH).
+- **Even smaller findings (W-202):** 69 more rules, 18 of them built in Rust, flag only the part that is wrong (a name, a callee, a condition), and `snipe test` lets a one-line finding pass its range check wherever it sits
+- **`at:` takes a regex (W-202):** `at: { capture: $NAME, regex: '…' }` narrows a finding to one line inside a token. The JSDoc rules now flag the tag that is wrong, not the whole doc comment, and `js/jsdoc-check-examples` flags the example's broken line.
+- **Every rule flags its smallest span (W-202):** the last 50 rules point at the keyword, tag or line that is wrong, and `snipe test` now fails a finding wider than what its `Do` changes.
+- **Findings cover less (W-202):** a rule can say which capture its finding covers, `at: $NAME`, and 65 rules now flag only the part that is wrong (the loop's iterable, the name, the argument) instead of the whole statement; the fix is unchanged. `snipe test` no longer warns about a finding when the `Do` only adds lines elsewhere.
+- **Every native rule explains itself too (W-201):** the 1,023 rules built in Rust now say why it matters and what fixing it does, beside the engine's own text for each finding. A `native:` rule's `message:` takes `why` and `after_fix` only, and does not load without them. `js/max-lines`, `js/jsdoc-type-formatting`, `js/prefer-get-or-insert-computed`, `react/no-context` and `react/error-boundaries` now name the line, type, value or call they flag.
+
+## 0.7.0 — 2026-12-18
+
+**Every message explains itself.** What is off, the actual issue, and what happens if you fix it — in the three parts [SR-LAW-12](records/0014_LAW-12-every-message-explains-itself.md) names — now holds for 1,952 pack rules and for the engine's own output; and a format finding flags only the region that differs ([SR-LAW-13](records/0015_LAW-13-flag-the-smallest-span.md)).
+
+```bash
+npx snipelint@0.7.0 init     # a Node repo: installs the @snipelint/rules-* it needs
+uvx snipelint@0.7.0 init     # a Python repo: installs the snipelint-rules-* it needs
+```
+
+**Before you upgrade:** a rule file whose `message:` is a plain string no longer loads — write `what`, `why` and `after_fix`. The 1,023 `native:` rules still build their message in Rust and are the next step (W-201).
+
+### Changed
+
+- **Every pack rule says what, why and what fixing it does (W-201):** the 1,952 pattern, graph and target rules of the 27 packs are rewritten from one plain `message:` into the three parts; `$$LINE`, the line a match starts on, is available in a message, and a rule with no capture to name the spot gets it appended. A plain-string `message:` is refused by the loader, and `templates/new-rule/rule.md` is converted.
+- **The engine's own output carries the three parts (W-200):** text, JSON, SARIF, CI fingerprints, MCP, the agent output and the editor's diagnostics show them; `snipe test` fails a `why` that only repeats the title; `format/unformatted`, config, load and usage errors, and every git, baseline and adapter message have all three parts.
+- **A format finding covers the region that differs (W-202):** `format/unformatted` reports one diagnostic per hunk with *Format this region* and *Format file*; a range over a whole file is `snipe/internal-error` unless the rule says `file_wide: true`, and `snipe test` warns on a `Don't` finding outside the lines that differ from its `Do`.
+- **File-level findings are reported again (W-202):** `js/jsdoc-require-file-overview`, `py/missing-copyright-notice`, `py/undocumented-public-module`, `py/undocumented-public-package` and `react/jsx-filename-extension` say `file_wide: true`; without it the new whole-file range check turned their finding into `snipe/internal-error` on any file of two or more statements.
+- **Search names (W-203):** the editor extension's display name and keywords, the README title and the Action's listing now say `snipelint`, the name the registries carry.
+- **Research closed and ruled (W-167, W-177, W-189):** the graph pipeline's design (a cache and layout, then an incremental relink), Python class facts from the graph instead of a type checker, and a per-function flow walk for the JavaScript code-path graph; builds are W-204 to W-207. Records only; no behaviour changed.
+- **CI's `build linux-x64-gnu` becomes its own job (W-126):** ruled this session, not yet built; the release pipeline is unchanged.
+- **Pack names bound (W-142):** every pack name is live on its registry at 0.6.4; the four data packages are on neither and wait on W-208.
+
+## 0.6.4 — 2026-12-12
+
+### Fixed
+
+- **The release's VS Code deployment no longer shows as failed while Open VSX is pending:** until Open VSX trusts the workflow for `snipe.snipe-vscode`, its upload is skipped with a warning; the VS Code Marketplace upload is unchanged.
+
 ## 0.6.3 — 2026-12-10
 
 ### Fixed

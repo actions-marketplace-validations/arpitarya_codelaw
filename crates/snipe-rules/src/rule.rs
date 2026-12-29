@@ -205,6 +205,10 @@ struct Frontmatter {
     title: Option<String>,
     languages: Option<Vec<String>>,
     scope: Option<String>,
+    /// SR-LAW-13 decision 3: the rule's finding is about the whole file, and
+    /// is drawn as a marker on line 1 with no underline.
+    #[serde(default)]
+    file_wide: bool,
     #[serde(default)]
     files: Vec<String>,
     #[serde(default)]
@@ -324,6 +328,19 @@ impl Json {
     }
 }
 
+/// A `match:` rule's `at:` (SR-RULE-FORMAT decision 3g): which part of the
+/// match the finding covers. `at: $NAME` is a capture alone; the map form
+/// `{ capture: $NAME, regex: '…' }` narrows to the regex's first match in
+/// that capture's text (or the match's, without `capture:`), to its first
+/// group when it has one. A regex that does not match flags the capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct At {
+    /// `$NAME` or `$$$NAME`, with its sigil.
+    pub capture: Option<String>,
+    /// Compiled with the rule (`snipe-match`), so a bad one is a load error.
+    pub regex: Option<String>,
+}
+
 /// The four forms of a `snipe` block (SR-RULE-FORMAT decision 3).
 #[derive(Clone, Debug, PartialEq)]
 pub enum BlockKind {
@@ -345,6 +362,10 @@ pub enum BlockKind {
         /// (`replace`, `substring`, `convert`) for the `fix:` template
         /// (SR-RULE-FORMAT decision 3b; W-162).
         transform: Option<Box<serde_json::Value>>,
+        /// `at:`, the part of the match that is the finding's range
+        /// (decision 3g; SR-LAW-13 decision 1): a capture, a regex within
+        /// it, or both. The fix still replaces the match.
+        at: Option<At>,
     },
     /// Kept as text, like `match:`: read back when the rule is compiled.
     Graph(Json),
@@ -352,10 +373,57 @@ pub enum BlockKind {
     Native(String),
 }
 
+/// A rule's `message:` (SR-LAW-12 decision 1): three templates, each filled
+/// from the match with `$CAPTURE` interpolation. A `native:` rule's `what` is
+/// the engine's own text for each finding, so its `message:` carries the
+/// other two (W-201, SR-RULE-FORMAT decision 3).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Message {
+    Parts { what: String, why: String, after_fix: String },
+    /// A `native:` rule's `why` and `after_fix`; `what` comes from the engine.
+    Native { why: String, after_fix: String },
+}
+
+impl Message {
+    /// The templates to fill, in order `what`, `why`, `after_fix`; a native
+    /// rule's `what` is empty here, as the engine writes it per finding.
+    pub fn parts(&self) -> Option<[&str; 3]> {
+        match self {
+            Message::Parts { what, why, after_fix } => Some([what, why, after_fix]),
+            Message::Native { why, after_fix } => Some(["", why, after_fix]),
+        }
+    }
+
+    /// Fill the templates with `fill` (a match's interpolation): the
+    /// joined line and its parts.
+    pub fn render(&self, fill: impl Fn(&str) -> String) -> (String, Option<snipe_core::MessageParts>) {
+        let [what, why, after_fix] = self.parts().expect("every message has its parts");
+        let p = snipe_core::MessageParts::new(fill(what), fill(why), fill(after_fix));
+        (p.joined(), Some(p))
+    }
+
+    /// A native rule's finding: the engine's text as `what`, the rule's own
+    /// `why` and `after_fix` (W-201).
+    pub fn native(&self, what: String) -> (String, Option<snipe_core::MessageParts>) {
+        let [_, why, after_fix] = self.parts().expect("every message has its parts");
+        let p = snipe_core::MessageParts::new(what, why, after_fix);
+        (p.joined(), Some(p))
+    }
+
+    /// The text to show where one string is wanted (a rule's page): the
+    /// three parts joined; a native rule's `what` is named, not written.
+    pub fn text(&self) -> String {
+        match self {
+            Message::Parts { what, why, after_fix } => snipe_core::MessageParts::new(what, why, after_fix).joined(),
+            Message::Native { why, after_fix } => snipe_core::MessageParts::new("(the engine's text for each finding)", why, after_fix).joined(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
     pub kind: BlockKind,
-    pub message: Option<String>,
+    pub message: Option<Message>,
     pub fix: Option<serde_json::Value>,
 }
 
@@ -501,6 +569,9 @@ pub struct RuleFile {
     pub title: String,
     pub languages: Vec<Language>,
     pub scope: Scope,
+    /// `file_wide: true` (SR-LAW-13 decision 3): the finding is of the file
+    /// as a whole, drawn at line 1 with an empty range.
+    pub file_wide: bool,
     pub files: Vec<String>,
     pub exclude: Vec<String>,
     pub severity: Severity,
@@ -637,7 +708,68 @@ fn yaml_value(text: &str) -> Result<serde_json::Value, String> {
 }
 
 const BLOCK_KEYS: &[&str] =
-    &["match", "constraints", "utils", "transform", "where", "type", "auto_when", "graph", "target", "assert", "native", "message", "fix"];
+    &["match", "at", "constraints", "utils", "transform", "where", "type", "auto_when", "graph", "target", "assert", "native", "message", "fix"];
+
+const MESSAGE_KEYS: &[&str] = &["what", "why", "after_fix"];
+
+/// A block's `message:` (SR-LAW-12 decision 1): a mapping of `what`, `why`
+/// and `after_fix`, each a non-empty string. A `native:` rule's is `why` and
+/// `after_fix` alone: the engine writes `what` for each finding (W-201).
+fn parse_message(value: serde_json::Value, native: bool) -> Result<Message, String> {
+    if native {
+        let serde_json::Value::Object(mut m) = value else {
+            return Err("a `native:` rule's `message:` must be a mapping of `why` and `after_fix` (L12; the engine writes `what`)".into());
+        };
+        if m.contains_key("what") {
+            return Err("a `native:` rule's `message:` takes no `what`: the engine writes it for each finding; give `why` and `after_fix`".into());
+        }
+        for key in m.keys() {
+            if !MESSAGE_KEYS.contains(&key.as_str()) {
+                let near = snipe_config::did_you_mean(key, MESSAGE_KEYS.iter().copied()).map(|n| format!("; did you mean `{n}`?")).unwrap_or_default();
+                return Err(format!("unknown key `{key}` in `message:`{near}"));
+            }
+        }
+        let mut part = |name: &str| -> Result<String, String> {
+            match m.remove(name) {
+                Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Ok(s),
+                Some(serde_json::Value::String(_)) => Err(format!("`message:` `{name}` is empty (L12 needs `why` and `after_fix` on a native rule)")),
+                Some(_) => Err(format!("`message:` `{name}` must be a string")),
+                None => Err(format!("`message:` is missing `{name}` (L12 needs `why` and `after_fix` on a native rule)")),
+            }
+        };
+        return Ok(Message::Native { why: part("why")?, after_fix: part("after_fix")? });
+    }
+    match value {
+        serde_json::Value::String(_) => {
+            Err("`message:` must be a mapping of `what`, `why` and `after_fix` (L12: what's off, the actual issue, what fixing it does)".into())
+        }
+        serde_json::Value::Object(mut m) => {
+            for key in m.keys() {
+                if !MESSAGE_KEYS.contains(&key.as_str()) {
+                    let near = snipe_config::did_you_mean(key, MESSAGE_KEYS.iter().copied()).map(|n| format!("; did you mean `{n}`?")).unwrap_or_default();
+                    return Err(format!("unknown key `{key}` in `message:`{near}"));
+                }
+            }
+            let mut part = |name: &str| -> Result<String, String> {
+                match m.remove(name) {
+                    Some(serde_json::Value::String(s)) if !s.trim().is_empty() => Ok(s),
+                    Some(serde_json::Value::String(_)) => Err(format!("`message:` `{name}` is empty (L12 needs all three of `what`, `why` and `after_fix`)")),
+                    Some(_) => Err(format!("`message:` `{name}` must be a string")),
+                    None => Err(format!("`message:` is missing `{name}` (L12 needs all three of `what`, `why` and `after_fix`)")),
+                }
+            };
+            Ok(Message::Parts { what: part("what")?, why: part("why")?, after_fix: part("after_fix")? })
+        }
+        _ => Err("`message:` must be a mapping of `what`, `why` and `after_fix`".into()),
+    }
+}
+
+/// `$NAME` or `$$$NAME`: upper-case letters, digits and `_`, not starting
+/// with a digit.
+fn is_capture_name(s: &str) -> bool {
+    let name = s.strip_prefix("$$$").or_else(|| s.strip_prefix('$')).unwrap_or("");
+    !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
 
 fn parse_block(code: &str) -> Result<Block, String> {
     let value = yaml_value(code)?;
@@ -661,6 +793,31 @@ fn parse_block(code: &str) -> Result<Block, String> {
     }
     // Each value is taken out of the parsed block, not copied (W-172); a key
     // taken is not looked at again below.
+    let at = match map.remove("at") {
+        None => None,
+        Some(_) if forms[0] != "match" => return Err("`at:` only goes with `match:`".into()),
+        Some(serde_json::Value::String(s)) if is_capture_name(&s) => Some(At { capture: Some(s), regex: None }),
+        Some(serde_json::Value::Object(mut o)) => {
+            let capture = match o.remove("capture") {
+                None => None,
+                Some(serde_json::Value::String(s)) if is_capture_name(&s) => Some(s),
+                Some(_) => return Err("`at:`'s `capture:` names one capture of the match, as `$NAME` or `$$$NAME`".into()),
+            };
+            let regex = match o.remove("regex") {
+                None => None,
+                Some(serde_json::Value::String(s)) => Some(s),
+                Some(_) => return Err("`at:`'s `regex:` is a regex, as a string".into()),
+            };
+            if let Some(k) = o.keys().next() {
+                return Err(format!("`at:` takes `capture:` and `regex:`, not `{k}:`"));
+            }
+            if capture.is_none() && regex.is_none() {
+                return Err("`at:` needs `capture:`, `regex:` or both".into());
+            }
+            Some(At { capture, regex })
+        }
+        Some(_) => return Err("`at:` names one capture of the match, as `$NAME` or `$$$NAME`, or is a map of `capture:` and `regex:` (SR-LAW-13: the finding covers that part)".into()),
+    };
     let kind = match forms[0] {
         "match" => BlockKind::Match {
             rule: Json::new(&map.remove("match").unwrap()),
@@ -670,6 +827,7 @@ fn parse_block(code: &str) -> Result<Block, String> {
             types: map.remove("type").map(Box::new),
             auto_when: map.remove("auto_when").map(Box::new),
             transform: map.remove("transform").map(Box::new),
+            at,
         },
         "graph" => BlockKind::Graph(Json::new(&map.remove("graph").unwrap())),
         "target" => BlockKind::Target {
@@ -690,14 +848,12 @@ fn parse_block(code: &str) -> Result<Block, String> {
     if !matches!(kind, BlockKind::Target { .. }) && map.contains_key("assert") {
         return Err("`assert:` only goes with `target:`".into());
     }
+    let native = matches!(kind, BlockKind::Native(_));
     let message = match map.remove("message") {
-        None => None,
-        Some(serde_json::Value::String(s)) => Some(s),
-        Some(_) => return Err("`message:` must be a string".into()),
+        None if native => return Err("a `native:` rule needs a `message:` with `why` and `after_fix` (L12; the engine writes `what`)".into()),
+        None => return Err("the snipe block needs a `message:`".into()),
+        Some(v) => Some(parse_message(v, native)?),
     };
-    if message.is_none() && !matches!(kind, BlockKind::Native(_)) {
-        return Err("the snipe block needs a `message:`".into());
-    }
     Ok(Block { kind, message, fix: map.remove("fix") })
 }
 
@@ -705,10 +861,16 @@ fn parse_block(code: &str) -> Result<Block, String> {
 /// rules lint` can list them all at once.
 pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<RuleFile, Vec<LoadError>> {
     let mut errors = Vec::new();
-    let err = |errors: &mut Vec<LoadError>, line: usize, msg: String| errors.push(LoadError::at(path, line, msg));
+    let err = |errors: &mut Vec<LoadError>, line: usize, msg: String, why: &str, after: &str| errors.push(LoadError::at(path, line, msg, why, after));
 
     let Some((fm_text, body, body_line)) = split_frontmatter(text) else {
-        return Err(vec![LoadError::at(path, 1, "a rule file starts with `---` frontmatter")]);
+        return Err(vec![LoadError::at(
+            path,
+            1,
+            "a rule file starts with `---` frontmatter",
+            "the id, title, languages and fix are read from the frontmatter, so a file without it is not a rule",
+            "the file loads as a rule",
+        )]);
     };
     let fm: Frontmatter = match yaml(fm_text) {
         Ok(fm) => fm,
@@ -716,7 +878,7 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
             let msg = e.to_string();
             let msg = if msg.contains("unknown field") {
                 let valid = [
-                    "id", "title", "languages", "scope", "files", "exclude", "severity", "fix", "fix_reason", "fix_skill",
+                    "id", "title", "languages", "scope", "file_wide", "files", "exclude", "severity", "fix", "fix_reason", "fix_skill",
                     "fix_exception", "fix_pending", "on_edit", "fix_target", "finding_target", "stability", "host", "invariant", "options", "ported_from", "tags", "security", "since",
                 ];
                 let unknown = msg.split('`').nth(1).unwrap_or_default();
@@ -725,31 +887,36 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
             } else {
                 format!("invalid frontmatter: {msg}")
             };
-            return Err(vec![LoadError::at(path, 2, msg)]);
+            let why = if msg.starts_with("unknown frontmatter field") {
+                "snipe refuses a field it does not know, because a misspelled one would otherwise be ignored without a word"
+            } else {
+                "snipe cannot read the frontmatter as written, so it does not guess what the rule's header says"
+            };
+            return Err(vec![LoadError::at(path, 2, msg, why, "the rule's header is read and the rule loads")]);
         }
     };
 
     // Identity.
     let id = fm.id.clone().unwrap_or_default();
     if id.is_empty() {
-        err(&mut errors, 2, "`id:` is required".into());
+        err(&mut errors, 2, "`id:` is required".into(), "the id is how the rule is named in configs, findings and baselines, and a rule without one cannot be referred to", "the rule loads under its id");
     } else if id.split('/').count() != 2 || id.split('/').any(str::is_empty) {
-        err(&mut errors, 2, format!("`id: {id}` must be `<namespace>/<name>`"));
+        err(&mut errors, 2, format!("`id: {id}` must be `<namespace>/<name>`"), "the namespace says which pack the rule belongs to and the name which rule it is, and both are read from the id", "the rule is found by its id");
     } else if let Some(expected) = expected_id
         && expected != id
     {
-        err(&mut errors, 2, format!("`id: {id}` must match the file's path, `{expected}`"));
+        err(&mut errors, 2, format!("`id: {id}` must match the file's path, `{expected}`"), "the id and the path would name two different rules, and a config naming one would turn on the other", "the id and the file agree");
     }
     let title = fm.title.clone().unwrap_or_default();
     if title.trim().is_empty() {
-        err(&mut errors, 2, "`title:` is required".into());
+        err(&mut errors, 2, "`title:` is required".into(), "the title is the short name shown in lists and the card, and a rule without one is shown by its id alone", "the rule is listed with its title");
     }
 
     // Languages (L3: a name outside the nine is refused at load).
     let mut languages = Vec::new();
     match &fm.languages {
-        None => err(&mut errors, 2, "`languages:` is required".into()),
-        Some(names) if names.is_empty() => err(&mut errors, 2, "`languages:` names at least one language".into()),
+        None => err(&mut errors, 2, "`languages:` is required".into(), "the languages say which files the rule runs on, and with none it would run on nothing", "the rule runs on the languages you name"),
+        Some(names) if names.is_empty() => err(&mut errors, 2, "`languages:` names at least one language".into(), "an empty list means the rule applies to no file", "the rule runs on the languages you name"),
         Some(names) => {
             for n in names {
                 match Language::from_name(n) {
@@ -759,7 +926,7 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
                         let near = snipe_config::did_you_mean(n, Language::ALL.iter().map(|l| l.name()))
                             .map(|x| format!("; did you mean `{x}`?"))
                             .unwrap_or_default();
-                        err(&mut errors, 2, format!("unknown language `{n}`{near}"));
+                        err(&mut errors, 2, format!("unknown language `{n}`{near}"), "snipe has no grammar for this name, so the rule could not run on files of that language", "the rule runs on the language you meant");
                     }
                 }
             }
@@ -770,14 +937,14 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
         None | Some("file") => Scope::File,
         Some("project") => Scope::Project,
         Some(s) => {
-            err(&mut errors, 2, format!("`scope: {s}` must be `file` or `project`"));
+            err(&mut errors, 2, format!("`scope: {s}` must be `file` or `project`"), "`scope` says whether the rule reads one file or the whole project, and only those two exist", "the rule is run once per file or once per project, as you say");
             Scope::File
         }
     };
     let severity = match fm.severity.as_deref() {
         None => Severity::Error,
         Some(s) => Severity::parse(s).unwrap_or_else(|| {
-            err(&mut errors, 2, format!("`severity: {s}` must be `error`, `warn` or `info`"));
+            err(&mut errors, 2, format!("`severity: {s}` must be `error`, `warn` or `info`"), "the severity says how serious the rule's findings are by default, and only those three exist", "the rule's findings carry the severity you give");
             Severity::Error
         }),
     };
@@ -786,13 +953,13 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
     // a cascade of checks against a guessed class.
     let fix = match fm.fix.as_deref() {
         None => {
-            err(&mut errors, 2, "`fix:` is required: `auto`, `suggest` or `manual` (L4 decision 1)".into());
+            err(&mut errors, 2, "`fix:` is required: `auto`, `suggest` or `manual` (L4 decision 1)".into(), "every rule has a fix, and the rung says how it is applied (SR-LAW-4)", "the rule loads with its fix named");
             None
         }
         Some(s) => {
             let parsed = FixClass::parse(s);
             if parsed.is_none() {
-                err(&mut errors, 2, format!("`fix: {s}` must be `auto`, `suggest` or `manual` (L4 decision 1)"));
+                err(&mut errors, 2, format!("`fix: {s}` must be `auto`, `suggest` or `manual` (L4 decision 1)"), "the fix is one of three rungs, and snipe will not guess which one was meant", "the rule's fix is applied at the rung you name");
             }
             parsed
         }
@@ -801,12 +968,12 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
         && class != FixClass::Auto
         && fm.fix_reason.as_deref().is_none_or(|r| r.trim().is_empty())
     {
-        err(&mut errors, 2, format!("`fix: {class}` needs `fix_reason:`, one line on why it can't be automatic (L4 decision 2)"));
+        err(&mut errors, 2, format!("`fix: {class}` needs `fix_reason:`, one line on why it can't be automatic (L4 decision 2)"), "a rule that cannot be applied automatically must say why, so the next reader does not wonder", "the rule loads with its reason on record");
     }
     // SR-RULE-FORMAT decision 2b: a rule that keeps its fix off save says
     // what work in progress the fix would delete.
     if fm.on_edit == Some(false) && fm.fix_reason.as_deref().is_none_or(|r| r.trim().is_empty()) {
-        err(&mut errors, 2, "`on_edit: false` needs `fix_reason:`, one line on what work in progress the fix would delete (SR-RULE-FORMAT decision 2b)".into());
+        err(&mut errors, 2, "`on_edit: false` needs `fix_reason:`, one line on what work in progress the fix would delete (SR-RULE-FORMAT decision 2b)".into(), "a rule that cannot be applied automatically must say why, so the next reader does not wonder", "the rule loads with its reason on record");
     }
     // SR-RULE-FORMAT decision 2c: one target, on a rule with an edit.
     let fix_target = match &fm.fix_target {
@@ -814,18 +981,18 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
         Some(FixTargetFm { python: Some(p), browsers: None }) => match snipe_config::parse_python_target(p) {
             Some(v) => Some(FixTarget::Python(v)),
             None => {
-                err(&mut errors, 2, format!("`fix_target: {{ python: \"{p}\" }}` is not a version; write it as `\"3.9\"` (SR-RULE-FORMAT decision 2c)"));
+                err(&mut errors, 2, format!("`fix_target: {{ python: \"{p}\" }}` is not a version; write it as `\"3.9\"` (SR-RULE-FORMAT decision 2c)"), "`fix_target` says from which version the fix is safe, and only a `<major>.<minor>` version can be compared", "the fix is held back for targets below that version");
                 None
             }
         },
         Some(FixTargetFm { python: None, browsers: Some(f) }) if !f.trim().is_empty() => Some(FixTarget::Browsers(f.trim().to_owned())),
         Some(_) => {
-            err(&mut errors, 2, "`fix_target:` names one target: `{ python: \"3.9\" }` or `{ browsers: <feature id> }` (SR-RULE-FORMAT decision 2c)".into());
+            err(&mut errors, 2, "`fix_target:` names one target: `{ python: \"3.9\" }` or `{ browsers: <feature id> }` (SR-RULE-FORMAT decision 2c)".into(), "a fix is safe from one version of one thing, and two targets would not say which one decides", "the fix names the one target it depends on");
             None
         }
     };
     if fix_target.is_some() && fix == Some(FixClass::Manual) {
-        err(&mut errors, 2, "`fix_target:` says from which version a fix is safe; this rule's fix is `manual` (SR-RULE-FORMAT decision 2c)".into());
+        err(&mut errors, 2, "`fix_target:` says from which version a fix is safe; this rule's fix is `manual` (SR-RULE-FORMAT decision 2c)".into(), "a `manual` fix is not applied by snipe, so there is nothing a target could hold back", "the rule loads with its fix target dropped or its fix raised");
     }
     // SR-RULE-FORMAT decision 2d: a range of Python targets for the finding.
     let finding_target = match &fm.finding_target {
@@ -835,7 +1002,7 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
                 let v = v.as_deref()?;
                 let parsed = snipe_config::parse_python_target(v);
                 if parsed.is_none() {
-                    err(&mut errors, 2, format!("`finding_target: {{ python: {{ {key}: \"{v}\" }} }}` is not a version; write it as `\"3.11\"` (SR-RULE-FORMAT decision 2d)"));
+                    err(&mut errors, 2, format!("`finding_target: {{ python: {{ {key}: \"{v}\" }} }}` is not a version; write it as `\"3.11\"` (SR-RULE-FORMAT decision 2d)"), "`finding_target` limits a finding to a version range, and only a `<major>.<minor>` version can be compared", "the rule reports only for targets in the range");
                 }
                 parsed
             };
@@ -844,19 +1011,19 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
             if let (Some(f), Some(_)) = (&ft.from, &ft.below)
                 && !ft.admits(f)
             {
-                err(&mut errors, 2, "`finding_target:` `from` is not below `below`: no target is in the range (SR-RULE-FORMAT decision 2d)".into());
+                err(&mut errors, 2, "`finding_target:` `from` is not below `below`: no target is in the range (SR-RULE-FORMAT decision 2d)".into(), "a range whose start is not under its end contains no target, so the rule would never report", "the rule reports for the targets in the range");
             }
             Some(ft)
         }
         Some(_) => {
-            err(&mut errors, 2, "`finding_target:` is `{ python: { from: \"3.11\", below: \"3.13\" } }`, with `from` or `below` or both (SR-RULE-FORMAT decision 2d)".into());
+            err(&mut errors, 2, "`finding_target:` is `{ python: { from: \"3.11\", below: \"3.13\" } }`, with `from` or `below` or both (SR-RULE-FORMAT decision 2d)".into(), "a range needs a start, an end or both, and that is the only shape snipe reads", "the rule reports for the targets in the range");
             None
         }
     };
     if let Some(skill) = &fm.fix_skill
         && !KNOWN_SKILLS.contains(&skill.as_str())
     {
-        err(&mut errors, 2, format!("`fix_skill: {skill}` ships in no snipe package (L4 decision 10)"));
+        err(&mut errors, 2, format!("`fix_skill: {skill}` ships in no snipe package (L4 decision 10)"), "a skill the package does not ship cannot be offered to the agent, so the fix would point at nothing (SR-LAW-4 decision 10)", "the agent is offered the skill that carries the fix");
     }
     // L4 decision 5: a `manual` rule names its exception. `fix_pending:`
     // stands in for it while W-156 moves the rule up the ladder.
@@ -865,27 +1032,27 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
         Some(s) => {
             let parsed = FixException::parse(s);
             if parsed.is_none() {
-                err(&mut errors, 2, format!("`fix_exception: {s}` must be `value`, `restructure`, `authored` or `security` (L4 decision 5)"));
+                err(&mut errors, 2, format!("`fix_exception: {s}` must be `value`, `restructure`, `authored` or `security` (L4 decision 5)"), "a `manual` rule must be one of four named kinds, so that no rule is manual by habit", "the rule's exception is one of the four");
             }
             parsed
         }
     };
     let fix_pending = fm.fix_pending.filter(|p| !p.trim().is_empty());
     if fix == Some(FixClass::Manual) && fm.fix_exception.is_none() && fix_pending.is_none() {
-        err(&mut errors, 2, "a `manual` rule needs `fix_exception:` — `value`, `restructure`, `authored` or `security` (L4 decision 5)".into());
+        err(&mut errors, 2, "a `manual` rule needs `fix_exception:` — `value`, `restructure`, `authored` or `security` (L4 decision 5)".into(), "a `manual` rule is allowed only for four named reasons, and the rule must say which one applies (SR-LAW-4 decision 5)", "the rule loads with its exception named");
     }
     if fix_pending.is_some() && fix != Some(FixClass::Manual) {
-        err(&mut errors, 2, "`fix_pending:` marks a `manual` rule waiting to move up the ladder; this rule is not `manual`".into());
+        err(&mut errors, 2, "`fix_pending:` marks a `manual` rule waiting to move up the ladder; this rule is not `manual`".into(), "`fix_pending` says a rule is waiting to be raised from `manual`, and a rule that is not `manual` has nothing to wait for", "the rule's fix and its pending note agree");
     }
     if fix_pending.is_some() && fm.fix_exception.is_some() {
-        err(&mut errors, 2, "`fix_pending:` and `fix_exception:` exclude each other: a rule waiting to move up has no exception".into());
+        err(&mut errors, 2, "`fix_pending:` and `fix_exception:` exclude each other: a rule waiting to move up has no exception".into(), "an exception says a rule stays `manual` for good, and pending says it will not, so both cannot be true", "the rule says which it is");
     }
 
     let stability = match fm.stability.as_deref() {
         None | Some("preview") => Stability::Preview,
         Some("stable") => Stability::Stable,
         Some(s) => {
-            err(&mut errors, 2, format!("`stability: {s}` must be `stable` or `preview`"));
+            err(&mut errors, 2, format!("`stability: {s}` must be `stable` or `preview`"), "stability says whether a rule runs by default, and only `stable` and `preview` exist", "the rule is stable or preview, as you say");
             Stability::Preview
         }
     };
@@ -894,14 +1061,14 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
         Some(h) => match Language::from_name(h) {
             Some(l @ (Language::Html | Language::Markdown)) => Some(l),
             _ => {
-                err(&mut errors, 2, format!("`host: {h}` must be a host language: `html` or `markdown`"));
+                err(&mut errors, 2, format!("`host: {h}` must be a host language: `html` or `markdown`"), "`host` names the language a rule's code sits inside, and only HTML and Markdown host other languages", "the rule reads the code inside that host");
                 None
             }
         },
     };
     for (name, spec) in &fm.options {
         if !OPTION_TYPES.contains(&spec.kind.as_str()) {
-            err(&mut errors, 2, format!("option `{name}`: unknown type `{}` (one of {})", spec.kind, OPTION_TYPES.join(", ")));
+            err(&mut errors, 2, format!("option `{name}`: unknown type `{}` (one of {})", spec.kind, OPTION_TYPES.join(", ")), "an option's type decides how a config's value is read, and snipe knows only these", "the option is read as the type you pick");
         } else if let Some(d) = &spec.default
             && !spec.accepts(d)
         {
@@ -909,7 +1076,7 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
                 Err(e) if spec.kind == "call[]" => format!(": {e}"),
                 _ => String::new(),
             };
-            err(&mut errors, 2, format!("option `{name}`: the default is not a `{}`{why}", spec.kind));
+            err(&mut errors, 2, format!("option `{name}`: the default is not a `{}`{why}", spec.kind), "a default that does not fit the option's own type would fail the first time a config left it out", "the option's default is a value of its type");
         }
     }
     // A `call[]` option declares its `<opt>_mode` (decision 2, W-73).
@@ -918,7 +1085,7 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
         if spec.kind == "call[]" {
             let mode = format!("{name}{}", crate::calls::MODE_SUFFIX);
             if fm.options.contains_key(&mode) {
-                err(&mut errors, 2, format!("option `{mode}` is declared by the `call[]` option `{name}`; remove it"));
+                err(&mut errors, 2, format!("option `{mode}` is declared by the `call[]` option `{name}`; remove it"), "a `call[]` option already creates this one, so declaring it twice would give it two meanings", "the option is declared once");
             }
             fm_options.insert(
                 mode,
@@ -932,35 +1099,35 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
     }
     for p in &fm.ported_from {
         if p.split('/').count() < 2 {
-            err(&mut errors, 2, format!("`ported_from: {p}` must be `<tool>/<rule>`"));
+            err(&mut errors, 2, format!("`ported_from: {p}` must be `<tool>/<rule>`"), "the source names the tool and rule this one was ported from, and tools that track ports read it in that form", "the port is traced to its source");
         }
     }
     let security = fm.security.as_ref().and_then(|sec| {
         let mut ok = true;
         let severity = match sec.severity.as_deref() {
             None => {
-                err(&mut errors, 2, "`security:` needs `severity: high`, `medium` or `low`".into());
+                err(&mut errors, 2, "`security:` needs `severity: high`, `medium` or `low`".into(), "a security rule's severity is how a report ranks it, and a security rule without one cannot be ranked", "the rule is ranked in security reports");
                 ok = false;
                 None
             }
             Some(v) => SecuritySeverity::parse(v).or_else(|| {
-                err(&mut errors, 2, format!("`security:` `severity: {v}` must be `high`, `medium` or `low`"));
+                err(&mut errors, 2, format!("`security:` `severity: {v}` must be `high`, `medium` or `low`"), "a security report ranks by those three levels only", "the rule is ranked in security reports");
                 ok = false;
                 None
             }),
         };
         if sec.cwe.contains(&0) {
-            err(&mut errors, 2, "`security:` `cwe:` lists CWE ids, which start at 1".into());
+            err(&mut errors, 2, "`security:` `cwe:` lists CWE ids, which start at 1".into(), "a CWE id is a positive number, and `0` or a negative one names no weakness", "the rule is linked to a real weakness");
             ok = false;
         }
         for o in &sec.owasp {
             if !owasp_category(o) {
-                err(&mut errors, 2, format!("`security:` `owasp: {o}` must be an OWASP Top 10 category with its edition, `A01:2025` … `A10:2025`"));
+                err(&mut errors, 2, format!("`security:` `owasp: {o}` must be an OWASP Top 10 category with its edition, `A01:2025` … `A10:2025`"), "an OWASP category is only meaningful with its edition, because the list changes between editions", "the rule is linked to a real category");
                 ok = false;
             }
         }
         if sec.cwe.is_empty() && sec.owasp.is_empty() {
-            err(&mut errors, 2, "`security:` names at least one `cwe` or `owasp` entry".into());
+            err(&mut errors, 2, "`security:` names at least one `cwe` or `owasp` entry".into(), "a security rule that names neither cannot be traced to a known weakness", "the rule is traced to a weakness");
             ok = false;
         }
         ok.then(|| Security { cwe: sec.cwe.clone(), owasp: sec.owasp.clone(), severity: severity.expect("checked") })
@@ -969,7 +1136,7 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
         && SECURITY_NAMESPACES.contains(&ns)
         && fm.security.is_none()
     {
-        err(&mut errors, 2, format!("a `{ns}/` rule carries `security: {{ cwe, owasp, severity }}` (SR-RULE-FORMAT decision 2a)"));
+        err(&mut errors, 2, format!("a `{ns}/` rule carries `security: {{ cwe, owasp, severity }}` (SR-RULE-FORMAT decision 2a)"), "every rule in these namespaces is a security rule, and a security report lists them by their CWE and OWASP ids", "the rule shows up in security reports");
     }
     let invariants = match fm.invariant {
         None => Vec::new(),
@@ -1002,14 +1169,14 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
                 match text.as_str() {
                     "How to fix" => {
                         if examples_at.is_some() {
-                            err(&mut errors, line, "`## How to fix` comes before `## Examples`".into());
+                            err(&mut errors, line, "`## How to fix` comes before `## Examples`".into(), "the examples come last, so that a reader meets the fix before the code", "the rule reads in its fixed order");
                         }
                         how_to_fix_at = Some(line);
                     }
                     "Examples" => examples_at = Some(line),
                     _ => {
                         if examples_at.is_none() {
-                            err(&mut errors, line, format!("`## {text}`: other sections go after `## Examples`"));
+                            err(&mut errors, line, format!("`## {text}`: other sections go after `## Examples`"), "the loader reads the examples as the last required section, and a section placed before them would be read as part of the wrong one", "the rule's sections are in order");
                         }
                     }
                 }
@@ -1018,9 +1185,9 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
                 kind = None;
                 lang = Language::from_heading(text);
                 match lang {
-                    None => err(&mut errors, line, format!("`### {text}` is not a language")),
+                    None => err(&mut errors, line, format!("`### {text}` is not a language"), "the examples are grouped by language, and the heading must name one snipe knows", "the examples are read for that language"),
                     Some(l) if examples.iter().any(|e| e.language == l) => {
-                        err(&mut errors, line, format!("`### {text}` appears twice"))
+                        err(&mut errors, line, format!("`### {text}` appears twice"), "one language has one set of examples, and a second set would be read as a repeat", "each language has one set of examples")
                     }
                     Some(l) => examples.push(LanguageExamples { language: l, donts: vec![], dos: vec![], fixed: vec![], choices: vec![] }),
                 }
@@ -1030,25 +1197,25 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
                 choice = text.trim().strip_prefix("Fixed (").and_then(|r| r.strip_suffix(')')).map(|l| l.trim().to_owned()).filter(|l| !l.is_empty());
                 kind = if choice.is_some() { Some(ExampleKind::Fixed) } else { normalise_kind(text) };
                 if kind.is_none() {
-                    err(&mut errors, line, format!("`#### {text}` must be `Don't`, `Do`, `Fixed` or `Fixed (<label>)`"));
+                    err(&mut errors, line, format!("`#### {text}` must be `Don't`, `Do`, `Fixed` or `Fixed (<label>)`"), "those four headings are the only ones the loader reads as examples, and anything else would be skipped silently", "the example is read and tested");
                 }
             }
             Piece::Fence { info, code } => {
                 let (tag, fence_path, fence_options, fence_python) = match fence_info(info) {
                     Ok(t) => t,
                     Err(e) => {
-                        err(&mut errors, line, e);
+                        err(&mut errors, line, e, "the fence's header names its language and options in a fixed form, and snipe cannot read this one", "the example is read and tested");
                         (String::new(), None, BTreeMap::new(), None)
                     }
                 };
                 if h2.is_none() && tag == "snipe" {
                     if block_seen {
-                        err(&mut errors, line, "a rule has one `snipe` block".into());
+                        err(&mut errors, line, "a rule has one `snipe` block".into(), "two blocks would give the rule two matchers and two messages, with no way to say which one wins", "the rule has one block");
                     }
                     block_seen = true;
                     match parse_block(code) {
                         Ok(b) => block = Some((line, b)),
-                        Err(e) => err(&mut errors, line, e),
+                        Err(e) => err(&mut errors, line, e, "the block says what the rule matches and what it says about it, and snipe cannot run a rule it cannot read", "the rule loads and runs"),
                     }
                 } else if h2.as_deref() == Some("Examples")
                     && let (Some(l), Some(k)) = (lang, kind)
@@ -1068,7 +1235,7 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
             Piece::Paragraph { text, starts_strong } if h2.is_none() => {
                 if starts_strong.as_deref().is_some_and(|s| s.trim() == "Why:") {
                     if block.is_some() {
-                        err(&mut errors, line, "`**Why:**` comes before the snipe block".into());
+                        err(&mut errors, line, "`**Why:**` comes before the snipe block".into(), "the reader should know why the rule exists before they read how it is matched", "the rule reads in its fixed order");
                     }
                     why = Some(text.trim_start_matches("Why:").trim().to_owned());
                 } else if summary.is_none() && why.is_none() && block.is_none() {
@@ -1081,38 +1248,44 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
     }
 
     if summary.is_none() {
-        err(&mut errors, body_line, "a rule opens with one summary paragraph".into());
+        err(&mut errors, body_line, "a rule opens with one summary paragraph".into(), "the summary is what lists and the card show, and the loader reads it from the first paragraph", "the rule is listed with its summary");
     }
     if why.is_none() {
-        err(&mut errors, body_line, "a rule needs a `**Why:**` paragraph".into());
+        err(&mut errors, body_line, "a rule needs a `**Why:**` paragraph".into(), "the why is the argument for the rule, and a rule without one cannot be judged or taught", "the rule is documented with its reason");
     }
     let Some((block_line, block)) = block else {
         if !block_seen {
-            errors.push(LoadError::at(path, body_line, "a rule needs a ```snipe block"));
+            errors.push(LoadError::at(
+                path,
+                body_line,
+                "a rule needs a ```snipe block",
+                "the block says what the rule matches and what it says about it, so without it there is nothing to run",
+                "the rule loads and runs",
+            ));
         }
         return Err(errors);
     };
     let _ = block_line;
     if scope == Scope::Project && !matches!(block.kind, BlockKind::Graph(_)) {
-        err(&mut errors, 2, "`scope: project` goes with a `graph:` block".into());
+        err(&mut errors, 2, "`scope: project` goes with a `graph:` block".into(), "a project rule asks questions of the whole project graph, and the graph block is where it says which", "the rule loads as a project rule");
     }
     if matches!(block.kind, BlockKind::Graph(_)) && scope != Scope::Project {
-        err(&mut errors, 2, "a `graph:` block needs `scope: project`".into());
+        err(&mut errors, 2, "a `graph:` block needs `scope: project`".into(), "a graph block reads the whole project, so a rule that holds one cannot run per file", "the rule loads as a project rule");
     }
     // Decision 3f: only TypeScript has types to ask about.
     if matches!(block.kind, BlockKind::Match { types: Some(_), .. })
         && let Some(other) = languages.iter().find(|l| !matches!(l, Language::Typescript | Language::Tsx))
     {
-        err(&mut errors, 2, format!("a `type:` rule names only `typescript` and `tsx` in `languages:`, not `{}`", other.name()));
+        err(&mut errors, 2, format!("a `type:` rule names only `typescript` and `tsx` in `languages:`, not `{}`", other.name()), "a `type:` rule asks the TypeScript checker, which reads those two languages only", "the rule runs where the checker can read it");
     }
     if block.fix.is_some() && fix == Some(FixClass::Manual) {
-        err(&mut errors, block_line, "a `manual` rule has no `fix:` in its snipe block; its fix is `## How to fix`".into());
+        err(&mut errors, block_line, "a `manual` rule has no `fix:` in its snipe block; its fix is `## How to fix`".into(), "a `manual` rule's fix is its written steps, and a `fix:` in the block would claim an edit that is not made", "the rule's fix is its written steps");
     }
     if let Some(class) = fix.filter(|c| *c != FixClass::Manual)
         && block.fix.is_none()
         && !matches!(block.kind, BlockKind::Native(_))
     {
-        err(&mut errors, block_line, format!("a `{class}` rule needs a `fix:` in its snipe block (L4)"));
+        err(&mut errors, block_line, format!("a `{class}` rule needs a `fix:` in its snipe block (L4)"), "the rung says a fix exists, and without the block's `fix:` there is nothing to apply (SR-LAW-4)", "the rule applies its fix");
     }
 
     // L4 decision 4: choices are `suggest`, labelled once each, at most
@@ -1120,12 +1293,12 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
     let labels = block.choice_labels();
     if block.fix.as_ref().is_some_and(|f| f.get("choices").is_some()) {
         if fix != Some(FixClass::Suggest) {
-            err(&mut errors, block_line, "a fix with `choices:` is `fix: suggest`: the agent or person picks one (L4 decision 4)".into());
+            err(&mut errors, block_line, "a fix with `choices:` is `fix: suggest`: the agent or person picks one (L4 decision 4)".into(), "a choice is made by a person or an agent, so the fix cannot be applied alone (SR-LAW-4 decision 4)", "the rule offers its choices as a suggestion");
         }
         let mut seen = BTreeSet::new();
         for l in &labels {
             if !seen.insert(l) {
-                err(&mut errors, block_line, format!("the choice `{l}` is labelled twice"));
+                err(&mut errors, block_line, format!("the choice `{l}` is labelled twice"), "a choice is picked by its label, and two with one label cannot be told apart", "each choice has its own label");
             }
         }
     }
@@ -1133,42 +1306,42 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
     for e in &examples {
         for (label, s) in &e.choices {
             if !labels.contains(label) && !native_choices {
-                err(&mut errors, s.line, format!("`#### Fixed ({label})` names no choice of this rule's fix"));
+                err(&mut errors, s.line, format!("`#### Fixed ({label})` names no choice of this rule's fix"), "an example for a choice that does not exist would never be run against a fix", "the example is tested against its choice");
             }
         }
     }
     if matches!(block.kind, BlockKind::Match { auto_when: Some(_), .. }) && fix != Some(FixClass::Auto) {
-        err(&mut errors, block_line, "`auto_when:` says where an `auto` rule's findings stay `auto`; this rule is not `auto`".into());
+        err(&mut errors, block_line, "`auto_when:` says where an `auto` rule's findings stay `auto`; this rule is not `auto`".into(), "`auto_when` narrows an automatic fix, so a rule that is not automatic has nothing to narrow", "the rule's fix and its condition agree");
     }
 
     // L4 decision 3: manual rules carry their steps.
     if fix == Some(FixClass::Manual) && steps.is_empty() {
         let at = how_to_fix_at.unwrap_or(body_line);
-        err(&mut errors, at, "a `manual` rule needs `## How to fix` with numbered steps (L4 decision 3)".into());
+        err(&mut errors, at, "a `manual` rule needs `## How to fix` with numbered steps (L4 decision 3)".into(), "a `manual` rule's fix is its steps, so a reader or an agent has nothing to follow without them (SR-LAW-4 decision 3)", "the rule has steps to follow");
     }
 
     // SR-RULE-FORMAT decision 5: Don't and Do for every declared language.
     if let Some(at) = examples_at {
         for l in &languages {
             match examples.iter().find(|e| e.language == *l) {
-                None => err(&mut errors, at, format!("no `### {}` examples for a declared language", l.display())),
+                None => err(&mut errors, at, format!("no `### {}` examples for a declared language", l.display()), "a rule is tested on every language it declares, and one with no examples is untested", "the language is tested"),
                 Some(e) => {
                     if e.donts.is_empty() {
-                        err(&mut errors, at, format!("`### {}` needs a `#### Don't` example", l.display()));
+                        err(&mut errors, at, format!("`### {}` needs a `#### Don't` example", l.display()), "the example that must fire is how the rule's match is proved", "the rule's match is tested");
                     }
                     if e.dos.is_empty() {
-                        err(&mut errors, at, format!("`### {}` needs a `#### Do` example", l.display()));
+                        err(&mut errors, at, format!("`### {}` needs a `#### Do` example", l.display()), "the example that must stay quiet is how the rule's limits are proved", "the rule's limits are tested");
                     }
                 }
             }
         }
         for e in &examples {
             if !languages.contains(&e.language) {
-                err(&mut errors, at, format!("`### {}` examples for a language the rule does not declare", e.language.display()));
+                err(&mut errors, at, format!("`### {}` examples for a language the rule does not declare", e.language.display()), "an example for a language the rule is not for would be run against a rule that skips it", "the examples match the rule's languages");
             }
         }
     } else {
-        err(&mut errors, body_line, "a rule needs `## Examples`".into());
+        err(&mut errors, body_line, "a rule needs `## Examples`".into(), "examples are how a rule is tested, and an untested rule is not loaded", "the rule is tested");
     }
 
     if !errors.is_empty() {
@@ -1190,6 +1363,7 @@ pub fn parse_rule(path: &Path, text: &str, expected_id: Option<&str>) -> Result<
         title,
         languages,
         scope,
+        file_wide: fm.file_wide,
         files: fm.files,
         exclude: fm.exclude,
         severity,
@@ -1242,8 +1416,20 @@ pub fn parse_cases(path: &Path, text: &str) -> Result<Vec<Case>, Vec<LoadError>>
         let Some(o) = open else { return };
         match (o.input, o.expect) {
             (Some((language, input)), Some(expect)) => cases.push(Case { title: o.title, language, input, expect, fixed: o.fixed }),
-            (None, _) => errors.push(LoadError::at(path, o.line, format!("case `{}` needs an input fence", o.title))),
-            (_, None) => errors.push(LoadError::at(path, o.line, format!("case `{}` needs an `expect` fence", o.title))),
+            (None, _) => errors.push(LoadError::at(
+                path,
+                o.line,
+                format!("case `{}` needs an input fence", o.title),
+                "a case runs the rule on a snippet, and without the snippet there is nothing to run it on",
+                "the case runs and its result is checked",
+            )),
+            (_, None) => errors.push(LoadError::at(
+                path,
+                o.line,
+                format!("case `{}` needs an `expect` fence", o.title),
+                "a case is checked against what it should report, and without that list it proves nothing",
+                "the case runs and its result is checked",
+            )),
         }
     };
     for located in scan(text) {
@@ -1253,7 +1439,13 @@ pub fn parse_cases(path: &Path, text: &str) -> Result<Vec<Case>, Vec<LoadError>>
                 finish(open.take(), &mut cases, &mut errors);
                 match heading.strip_prefix("case:") {
                     Some(title) => open = Some(Open { title: title.trim().to_owned(), line, input: None, expect: None, fixed: None }),
-                    None => errors.push(LoadError::at(path, line, format!("`### {heading}` must be `### case: <title>`"))),
+                    None => errors.push(LoadError::at(
+                        path,
+                        line,
+                        format!("`### {heading}` must be `### case: <title>`"),
+                        "a cases file holds only cases, and the heading is how the loader tells one from the next",
+                        "the case is read and run",
+                    )),
                 }
             }
             Piece::Fence { info, code } => {
@@ -1261,7 +1453,13 @@ pub fn parse_cases(path: &Path, text: &str) -> Result<Vec<Case>, Vec<LoadError>>
                 let (tag, fence_path, fence_options, fence_python) = match fence_info(&info) {
                     Ok(t) => t,
                     Err(e) => {
-                        errors.push(LoadError::at(path, line, format!("case `{}`: {e}", o.title)));
+                        errors.push(LoadError::at(
+                            path,
+                            line,
+                            format!("case `{}`: {e}", o.title),
+                            "the fence's header names its language and options in a fixed form, and snipe cannot read this one",
+                            "the case is read and run",
+                        ));
                         continue;
                     }
                 };
@@ -1273,8 +1471,20 @@ pub fn parse_cases(path: &Path, text: &str) -> Result<Vec<Case>, Vec<LoadError>>
                     "fixed" => o.fixed = Some(code),
                     _ => match Language::from_fence_tag(&tag) {
                         Some(l) if o.input.is_none() => o.input = Some((l, Snippet { code, path: fence_path, options: fence_options, python: fence_python, line })),
-                        Some(_) => errors.push(LoadError::at(path, line, format!("case `{}` has two input fences", o.title))),
-                        None => errors.push(LoadError::at(path, line, format!("case `{}`: unknown fence `{tag}`", o.title))),
+                        Some(_) => errors.push(LoadError::at(
+                            path,
+                            line,
+                            format!("case `{}` has two input fences", o.title),
+                            "a case runs the rule on one snippet, and a second would leave it unclear which one the result is for",
+                            "the case has one input",
+                        )),
+                        None => errors.push(LoadError::at(
+                            path,
+                            line,
+                            format!("case `{}`: unknown fence `{tag}`", o.title),
+                            "a case reads a snippet in a language snipe knows, plus its `expect` and `fixed` fences, and nothing else",
+                            "the case is read and run",
+                        )),
                     },
                 }
             }
@@ -1341,7 +1551,10 @@ Use `let` or `const` instead of `var`.
 ```snipe
 match:
   kind: variable_declaration
-message: "Use let instead of var"
+message:
+  what: "Use let instead of var"
+  why: "`var` is function-scoped and hoisted, so it leaks out of blocks"
+  after_fix: "`let` keeps the name inside its block"
 fix:
   - replace: "let"
 ```
@@ -1386,7 +1599,7 @@ let a: number = 1;
         assert_eq!(r.why, "var is function-scoped and hoisted.");
         assert!(matches!(r.block.kind, BlockKind::Match { .. }));
         assert_eq!(r.examples[1].donts[0].code, "var a: number = 1;\n");
-        assert_eq!(r.examples[1].donts[0].line, 41);
+        assert_eq!(r.examples[1].donts[0].line, 44);
     }
 
     fn errors(text: &str) -> Vec<String> {
@@ -1437,23 +1650,63 @@ let a: number = 1;
     }
 
     #[test]
+    fn a_message_is_three_parts_and_a_native_one_two() {
+        let full = serde_json::json!({ "what": "w", "why": "y", "after_fix": "a" });
+        assert_eq!(parse_message(full.clone(), false), Ok(Message::Parts { what: "w".into(), why: "y".into(), after_fix: "a".into() }));
+        assert_eq!(parse_message(full.clone(), false).unwrap().text(), "w — y. Fixing: a.");
+        // A plain string never loads (W-201 removed the migration switch).
+        assert!(parse_message(serde_json::json!("m"), false).unwrap_err().contains("what`, `why` and `after_fix`"));
+        // A native rule: `why` and `after_fix`, never `what`.
+        assert!(parse_message(full, true).unwrap_err().contains("takes no `what`"));
+        let two = serde_json::json!({ "why": "y", "after_fix": "a" });
+        let m = parse_message(two, true).unwrap();
+        assert_eq!(m, Message::Native { why: "y".into(), after_fix: "a".into() });
+        assert_eq!(m.native("w".into()).0, "w — y. Fixing: a.");
+        assert!(parse_message(serde_json::json!({ "why": "y" }), true).unwrap_err().contains("missing `after_fix`"));
+        assert!(parse_block("native: x").unwrap_err().contains("needs a `message:` with `why` and `after_fix`"));
+        // Each part is required, and non-empty.
+        for missing in ["what", "why", "after_fix"] {
+            let mut m = serde_json::json!({ "what": "w", "why": "y", "after_fix": "a" });
+            m.as_object_mut().unwrap().remove(missing);
+            assert_eq!(parse_message(m, false).unwrap_err(), format!("`message:` is missing `{missing}` (L12 needs all three of `what`, `why` and `after_fix`)"));
+        }
+        let blank = serde_json::json!({ "what": "w", "why": " ", "after_fix": "a" });
+        assert!(parse_message(blank, false).unwrap_err().contains("`why` is empty"));
+        let typo = serde_json::json!({ "what": "w", "why": "y", "after_fix": "a", "afterfix": "x" });
+        assert!(parse_message(typo, false).unwrap_err().contains("unknown key `afterfix`"));
+    }
+
+    #[test]
+    fn at_names_one_capture_beside_match_only() {
+        // SR-RULE-FORMAT decision 3g (W-202).
+        let msg = "message:\n  what: w\n  why: y\n  after_fix: a";
+        let b = parse_block(&format!("match: {{ pattern: f($X) }}\nat: $X\n{msg}")).unwrap();
+        assert!(matches!(b.kind, BlockKind::Match { at: Some(ref a), .. } if a.capture.as_deref() == Some("$X") && a.regex.is_none()));
+        assert!(parse_block(&format!("match: {{ pattern: f($$$A) }}\nat: $$$A\n{msg}")).is_ok());
+        for bad in ["X", "$x", "$1A", "[$X]"] {
+            assert!(parse_block(&format!("match: {{ pattern: f($X) }}\nat: {bad}\n{msg}")).unwrap_err().contains("names one capture"), "{bad}");
+        }
+        assert!(parse_block(&format!("graph: {{ cycles: true }}\nat: $X\n{msg}")).unwrap_err().contains("only goes with `match:`"));
+    }
+
+    #[test]
     fn yaml_is_1_2_so_n_and_on_stay_strings() {
-        let r = parse_rule(Path::new("acme/no-var.md"), &GOOD.replace("message: \"Use let instead of var\"", "message: n"), Some("acme/no-var")).unwrap();
-        assert_eq!(r.block.message.as_deref(), Some("n"));
-        let e = errors(&GOOD.replace("message: \"Use let instead of var\"", "message: [1]"));
-        assert_eq!(e, vec!["`message:` must be a string".to_string()], "one error, not a second about a missing block");
+        let r = parse_rule(Path::new("acme/no-var.md"), &GOOD.replace("what: \"Use let instead of var\"", "what: n"), Some("acme/no-var")).unwrap();
+        assert_eq!(r.block.message.as_ref().and_then(|m| m.parts()).map(|p| p[0]), Some("n"));
+        let e = errors(&GOOD.replace("message:\n  what: \"Use let instead of var\"\n  why: \"`var` is function-scoped and hoisted, so it leaks out of blocks\"\n  after_fix: \"`let` keeps the name inside its block\"", "message: [1]"));
+        assert_eq!(e, vec!["`message:` must be a mapping of `what`, `why` and `after_fix`".to_string()], "one error, not a second about a missing block");
     }
 
     #[test]
     fn a_type_clause_goes_with_match_and_typescript_only() {
-        let typed = GOOD.replace("message: \"Use let", "type:\n  $$MATCH: any\nmessage: \"Use let");
+        let typed = GOOD.replace("message:\n", "type:\n  $$MATCH: any\nmessage:\n");
         let e = errors(&typed);
         assert!(e.iter().any(|m| m.contains("names only `typescript` and `tsx`")), "{e:?}");
         let ts_only = typed.replace("languages: [javascript, typescript]", "languages: [typescript]");
         let ts_only = ts_only.replace("### JavaScript\n\n#### Don't\n\n```js\nvar a = 1;\n```\n\n#### Do\n\n```js\nlet a = 1;\n```\n\n", "");
         let r = parse_rule(Path::new("acme/no-var.md"), &ts_only, Some("acme/no-var")).unwrap();
         assert!(matches!(&r.block.kind, BlockKind::Match { types: Some(_), .. }));
-        let native = "native: x\ntype:\n  $$MATCH: any\nmessage: m";
+        let native = "native: x\ntype:\n  $$MATCH: any\nmessage:\n  what: m\n  why: y\n  after_fix: a";
         assert_eq!(parse_block(native).unwrap_err(), "`type:` only goes with `match:`");
     }
 
